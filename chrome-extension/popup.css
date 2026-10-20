@@ -1,0 +1,25 @@
+:root { color-scheme: dark; font: 14px/1.5 system-ui, sans-serif; }
+body { width: 350px; margin: 0; background: #0b1120; color: #edf4ff; }
+main { padding: 22px; }
+h1 { font-size: 23px; margin: 6px 0; }
+p { margin: 10px 0; }
+.eyebrow { color: #7dd3fc; font-size: 10px; letter-spacing: 1.2px; font-weight: 700; }
+.muted { color: #b0bfd3; }
+.small { font-size: 12px; }
+.post { overflow-wrap: anywhere; font-size: 12px; }
+.counter { background: #18243a; border-radius: 12px; padding: 18px; margin: 16px 0; }
+.counter strong { display: block; font-size: 36px; line-height: 1.2; }
+.counter span { color: #b0bfd3; font-size: 12px; }
+label { display: flex; align-items: flex-start; gap: 8px; margin-top: 16px; }
+input { accent-color: #38bdf8; margin-top: 4px; }
+button { border: 1px solid transparent; border-radius: 8px; background: #38bdf8; color: #082134; padding: 10px 12px; font-weight: 650; cursor: pointer; }
+button:disabled { opacity: .45; cursor: default; }
+.buttons { display: flex; gap: 8px; margin-top: 16px; }
+.buttons button { flex: 1; }
+.secondary { background: #1b2a42; color: #edf4ff; border-color: #34465f; }
+.wide { width: 100%; margin-top: 8px; }
+.notice { border-left: 3px solid #fbbf24; padding-left: 10px; color: #d8d2bb; font-size: 12px; margin-top: 18px; }
+.danger { background: transparent; color: #fca5a5; border-color: #794b56; font-size: 12px; }
+#error { color: #fca5a5; white-space: pre-wrap; }
+summary { cursor: pointer; font-size: 12px; color: #b0bfd3; }
+button:focus-visible, input:focus-visible, summary:focus-visible { outline: 2px solid #fbbf24; outline-offset: 3px; }

@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Instagram Comment Collector",
+  "version": "1.0.0",
+  "description": "Collect loaded comments from the Instagram post you open, then export a CSV for sentiment analysis.",
+  "permissions": ["activeTab", "scripting", "storage", "unlimitedStorage"],
+  "action": {
+    "default_title": "Collect Instagram comments",
+    "default_popup": "popup.html"
+  }
+}
