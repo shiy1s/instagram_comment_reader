@@ -29,7 +29,7 @@ async function initialize() {
   if (!tab?.url) throw new Error("Open an Instagram post first.");
   const url = new URL(tab.url);
   if (!['instagram.com', 'www.instagram.com'].includes(url.hostname) ||
-      !/^\/(p|reel)\/[A-Za-z0-9_-]+(?:\/|$)/.test(url.pathname)) {
+      !/^\/(?:[A-Za-z0-9_.]+\/)?(p|reel)\/[A-Za-z0-9_-]+(?:\/|$)/.test(url.pathname)) {
     throw new Error("Open the post directly, for example https://www.instagram.com/p/DctWzhYxElg/.");
   }
   tabId = tab.id;

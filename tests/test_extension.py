@@ -89,11 +89,51 @@ class ExtensionBrowserTests(unittest.TestCase):
     def test_automatic_expansion_does_not_click_like(self):
         html = comment(1, "Original") + '<button id="more">View replies (1)</button><button onclick="window.liked=true">Like</button>'
         self.open_fixture(html)
+        self.page.evaluate("document.querySelector('ul').style.cssText = 'height:200px;overflow-y:auto'")
         self.page.evaluate("html => document.querySelector('#more').onclick = event => {document.querySelector('ul').insertAdjacentHTML('beforeend', html); event.target.remove();}", comment(2, "New reply"))
         self.command("start", auto=True)
         self.page.wait_for_function("() => window.__messiCommentCollector.state.count === 2")
         self.assertFalse(self.page.evaluate("Boolean(window.liked)"))
         self.command("pause")
+
+    def test_scroll_only_comment_panel_not_document_or_other_panels(self):
+        self.open_fixture("".join(comment(index, "Loaded comment") for index in range(30)))
+        self.page.evaluate("""() => {
+            document.querySelector('ul').style.cssText = 'height:240px;overflow-y:auto';
+            document.querySelector('article').insertAdjacentHTML('afterend',
+              '<div id="other" style="height:180px;overflow:auto"><div style="height:1500px">Other posts</div><button onclick="window.wrongClick=true">View more comments</button></div>');
+            document.body.style.minHeight = '4000px';
+            window.scrollTo(0, 50);
+        }""")
+        self.command("start", auto=True)
+        self.assertGreater(self.page.locator("ul").evaluate("el=>el.scrollTop"), 0)
+        self.assertEqual(self.page.evaluate("window.scrollY"), 50)
+        self.assertEqual(self.page.locator("#other").evaluate("el=>el.scrollTop"), 0)
+        self.assertFalse(self.page.evaluate("Boolean(window.wrongClick)"))
+
+    def test_no_panel_pauses_without_scrolling_page(self):
+        self.open_fixture(comment(1, "Loaded"))
+        self.page.evaluate("document.body.style.minHeight = '4000px'")
+        state = self.command("start", auto=True)["state"]
+        self.assertFalse(state["running"])
+        self.assertIn("scroll panel", state["status"])
+        self.assertEqual(self.page.evaluate("window.scrollY"), 0)
+
+    def test_username_post_path_and_image_comments(self):
+        media = '<img width="200" height="200" src="https://www.instagram.com/image.jpg" alt="Cristiano Ronaldo GIF">'
+        avatar = '<img width="100" height="100" src="https://www.instagram.com/avatar.jpg" alt="Person profile picture">'
+        self.open_fixture(comment(1, media + avatar).replace('/p/Dct', '/leomessi/p/Dct'))
+        self.page.evaluate("history.replaceState({}, '', '/leomessi/p/DctWzhYxElg/?hl=en')")
+        self.page.evaluate("delete globalThis.__messiCommentCollector")
+        self.page.evaluate(SCRIPT)
+        self.command("initialize", tabId=17)
+        self.assertEqual(self.command("start")["state"]["count"], 1)
+        rows = self.rows()
+        self.assertEqual(rows[0]["comment"], "")
+        self.assertEqual(len(json.loads(rows[0]["media"])), 1)
+        self.assertEqual(analyze(read_export(self.page.evaluate("window.__messiCommentCollector.csvText()").encode()))[0]["Sentiment"], "Negative")
+        self.page.locator('img').first.evaluate("el => el.alt = 'Unknown GIF'")
+        self.page.wait_for_function("() => window.__messiCommentCollector.csvText().includes('Unknown GIF')")
 
     def test_restore_clear_and_csv_download(self):
         self.open_fixture(comment(1, '=SUM(1,2) &amp; "Messi" ⚽'))
@@ -170,6 +210,37 @@ class ExtensionBrowserTests(unittest.TestCase):
 
 
 class AnalyzerTests(unittest.TestCase):
+    def test_image_rules_and_manual_review(self):
+        output = io.StringIO()
+        writer = csv.DictWriter(output, fieldnames=["comment_id", "comment", "media"])
+        writer.writeheader()
+        for index, description in enumerate(["Ronaldo GIF", "FIFA boy", "FIFA president", "Animated GIF"]):
+            writer.writerow({"comment_id": f"ig:{index}", "comment": "", "media": json.dumps([{"description": description, "url": "https://example.test/image.gif"}])})
+        records = read_export(output.getvalue().encode())
+        self.assertEqual([row["Sentiment"] for row in analyze(records)], ["Negative", "Negative", "Negative", "Needs review"])
+        records[-1]["Image label"] = "FIFA president"
+        self.assertEqual(analyze(records)[-1]["Sentiment"], "Negative")
+        records[-1]["Image label"] = "Other"
+        records[-1]["Manual sentiment"] = "Positive"
+        self.assertEqual(analyze(records)[-1]["Sentiment"], "Positive")
+        self.assertIsNone(analyze(records)[-1]["Score"])
+        self.assertEqual(analyze(read_export(b"comment\nFIFA boy\n"))[0]["Sentiment"], "Negative")
+
+    def test_image_review_dashboard_applies_label(self):
+        record = {"Comment ID": "ig:1", "Comment": "", "Post": POST, "Has media": True,
+                  "Image description": "GIF", "Image URLs": "https://example.test/gif", "Image label": "Unreviewed"}
+        app = AppTest.from_file(str(ROOT / "analyze_export.py"))
+        app.session_state["extension_results"] = {"rows": analyze([record]), "duplicates": 0}
+        app.run(timeout=30)
+        self.assertFalse(app.exception)
+        self.assertEqual([metric.value for metric in app.metric], ["1", "0", "0", "0"])
+        # AppTest has no editor API; drive its widget state as the browser would.
+        editor_id = app.dataframe[0].proto.id
+        app.session_state[editor_id] = {"edited_rows": {"0": {"Image label": "Ronaldo"}}, "added_rows": [], "deleted_rows": []}
+        app.button[1].click().run()
+        self.assertFalse(app.exception)
+        self.assertEqual(app.session_state["extension_results"]["rows"][0]["Sentiment"], "Negative")
+
     def test_exports_merge_by_id_not_text(self):
         data = b'comment_id,comment,post_url\nig:1,Great!,https://example.test/p/1\nig:2,Great!,https://example.test/p/1\n'
         records, duplicates = combine_exports([data, data])

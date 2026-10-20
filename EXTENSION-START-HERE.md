@@ -61,7 +61,7 @@ each and your computer's RAM is still a practical limit.
 
 ## Coverage and limitations
 
-Only loaded comments with recognized comment links and text markup are captured.
+Only loaded comments with recognized comment links and text or image markup are captured.
 Nested replies have distinct IDs. Captions and arbitrary page text without a
 comment link are excluded. Identical text from different comment IDs is retained.
 
@@ -84,3 +84,34 @@ uses the accompanying `comment_escaped` field to restore the original text.
 Browser tests use synthetic fixtures. Live signed-in Instagram collection and
 full-post coverage have not been verified in the cloud environment.
 There is no need to paste code into Chrome's developer Console.
+
+## Update to version 1.1 and review image comments
+
+In your repository folder, run `git pull --ff-only origin main`. If you installed
+from the ZIP, extract the updated ZIP before continuing. Open `chrome://extensions`
+and click **Reload** on Instagram Comment Collector, then refresh the Instagram
+post. Reopen the extension and Start. Restart the analyzer to load its changes.
+
+Auto-loading now scrolls only the nearest internal comments panel. It never
+scrolls the document or the account's other posts. If no panel is recognized,
+it pauses with instructions; disable automatic loading to collect while you
+scroll the comments manually. Both `/p/CODE/` and `/username/p/CODE/` URLs work.
+
+Export a new CSV to include image/GIF metadata. The extension collects image-only
+comments when their comment links and image markup are recognized, excluding
+avatars. Existing exports do not contain this metadata. Images with generic or
+missing descriptions cannot be identified automatically: this toolkit does not
+run face recognition, OCR, or a vision model. It stores image URLs and descriptions,
+not downloaded images; image links may expire or require your Instagram session.
+
+Your custom rules mark Ronaldo / Cristiano / CR7, FIFA boy, and FIFA president /
+Infantino text or image descriptions as **Negative**. These are your chosen labels,
+not an objective judgment about the picture. In **Review image / GIF comments**,
+use the image link or find the comment in Instagram, choose **Ronaldo**, **FIFA boy**,
+or **FIFA president**, and click **Apply image labels** to mark an unlabeled image
+Negative. Choose **Other** for images that do not match; for other image-only
+comments, select a manual sentiment. Unreviewed images are shown as **Needs review**
+and excluded from positive/negative/neutral totals until classified. Manual labels
+last in the current Streamlit session; download the results before closing it or
+uploading another dataset. The Score column remains a text score, never an image
+score; the Reason column explains custom overrides.

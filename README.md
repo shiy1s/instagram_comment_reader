@@ -119,3 +119,7 @@ prohibits it. Passing tests do not establish live Instagram collection.
 
 The ZIP is tracked so it can be downloaded from GitHub. Regenerate it with
 `python build_toolkit.py` whenever its source files change.
+
+Chrome extension v1.1 scrolls only the comments panel, supports username-prefixed
+post URLs, and exports image/GIF metadata. The standalone analyzer includes custom
+negative rules and manual image review. See [the update and image review instructions](EXTENSION-START-HERE.md#update-to-version-11-and-review-image-comments).
