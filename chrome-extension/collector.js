@@ -9,7 +9,7 @@
   if (!post) throw new Error("Open an Instagram post first.");
   let rows = new Map(), key, initialized = false, running = false, auto = false;
   let status = "Ready. Open the comments and press Start.", storageError = "";
-  let observer, scanTimer, loadTimer, saveTimer, idle = 0, lastCount = 0;
+  let observer, loadTimer, saveTimer, idle = 0, lastCount = 0;
   let writeQueue = Promise.resolve();
 
   function commentID(anchor) {
@@ -26,26 +26,46 @@
     return element.getClientRects().length > 0 && style.visibility !== 'hidden' && style.display !== 'none';
   }
 
-  function bodyText(container, anchor, id) {
+  function rowExclusions(container, anchor, id) {
     const li = anchor.closest('li');
-    if (!(li && container === li)) {
-      const ids = new Set([...container.querySelectorAll('a[href]')].map(commentID).filter(Boolean));
-      if (ids.size !== 1 || !ids.has(id)) return "";
+    const excluded = [];
+    for (const link of container.querySelectorAll('a[href]')) {
+      if (li && container === li && link.closest('li') !== li) continue;
+      let url;
+      try { url = new URL(link.getAttribute('href'), location.origin); } catch { continue; }
+      if (!['instagram.com', 'www.instagram.com'].includes(url.hostname)) continue;
+      const match = url.pathname.match(/^\/(?:[A-Za-z0-9_.]+\/)?(?:p|reel)\/([^/]+)\/c\/(\d+)(?:\/r\/(\d+))?(?:\/|$)/);
+      if (!match) continue;
+      if (match[1] === post.code && (match[3] || match[2]) === id) continue;
+      // A div row may contain its replies, but never a neighboring comment or post.
+      if (match[1] !== post.code || match[2] !== id || !match[3]) return null;
+      let branch = link;
+      while (branch.parentElement !== container && !branch.parentElement.contains(anchor)) {
+        branch = branch.parentElement;
+      }
+      excluded.push(branch);
     }
+    return excluded;
+  }
+
+  function bodyText(container, anchor, excluded) {
+    const li = anchor.closest('li');
     const candidates = [...container.querySelectorAll('span[dir="auto"], div[dir="auto"], p[dir="auto"]')]
       .filter(element => visible(element) &&
         !element.closest('a, button, time, h1, h2, h3, [role="button"]') &&
         (!li || container !== li || element.closest('li') === li) &&
+        !excluded.some(branch => branch.contains(element) || element.contains(branch)) &&
         !element.querySelector('time, button, [role="button"]'));
     return candidates.filter(element => !candidates.some(other => other !== element && other.contains(element)))
       .map(element => element.textContent.trim()).filter(Boolean).join('\n');
   }
 
-  function rowMedia(container, anchor) {
+  function rowMedia(container, anchor, excluded) {
     const li = anchor.closest('li');
     return [...container.querySelectorAll('img, video')].filter(element => {
       if (!visible(element) || element.closest('a, h1, h2, h3, header')) return false;
       if (li && container === li && element.closest('li') !== li) return false;
+      if (excluded.some(branch => branch.contains(element))) return false;
       const description = element.getAttribute('alt') || element.getAttribute('aria-label') || '';
       const rect = element.getBoundingClientRect();
       const width = Math.max(rect.width, Number(element.getAttribute('width')) || 0);
@@ -58,16 +78,18 @@
   }
 
   function readRow(anchor, id) {
+    const li = anchor.closest('li');
     let container = anchor.parentElement;
-    for (let depth = 0; container && depth < 12; depth++, container = container.parentElement) {
-      if (container.matches('main, article, [role="dialog"], body, html')) break;
-      const li = anchor.closest('li');
-      const ids = new Set([...container.querySelectorAll('a[href]')].map(commentID).filter(Boolean));
-      if (!(li && container === li) && (ids.size !== 1 || !ids.has(id))) break;
-      const text = bodyText(container, anchor, id);
-      const media = rowMedia(container, anchor);
+    for (; container; container = container.parentElement) {
+      if (container.matches('main, article, [role="dialog"], body, html') ||
+          (!li && container.matches('ul, ol, [role="list"]'))) break;
+      const excluded = rowExclusions(container, anchor, id);
+      if (!excluded) break;
+      const text = bodyText(container, anchor, excluded);
+      const media = rowMedia(container, anchor, excluded);
       // A list item is the row boundary; modern div layouts use the author link.
-      const hasAuthor = container.querySelector('h3, a[href^="/"]:not([href*="/c/"])');
+      const hasAuthor = [...container.querySelectorAll('h3, a[href^="/"]:not([href*="/c/"])')]
+        .some(element => !excluded.some(branch => branch.contains(element)));
       if ((text || media.length) && (container === li || (!li && hasAuthor))) {
         return {comment_id: `ig:${id}`, comment: text, post_url: post.url,
           media: JSON.stringify(media)};
@@ -96,6 +118,7 @@
 
   function persist() {
     clearTimeout(saveTimer);
+    saveTimer = undefined;
     const snapshot = {post: post.url, rows: [...rows.values()], status, updated_at: new Date().toISOString()};
     writeQueue = writeQueue.then(async () => {
       try {
@@ -108,14 +131,19 @@
     return writeQueue;
   }
 
-  function scan(force = false) {
-    if (!running && !force) return;
+  function scan(scopes = [document]) {
+    if (!running) return;
     if (postFromURL()?.code !== post.code) {
       pause("Paused: you navigated away from this post. Return to it or reload before starting a different post.");
       return;
     }
     let changed = false;
-    for (const anchor of document.querySelectorAll('a[href]')) {
+    const anchors = new Set();
+    for (const scope of scopes) {
+      if (scope.matches?.('a[href]')) anchors.add(scope);
+      for (const anchor of scope.querySelectorAll('a[href]')) anchors.add(anchor);
+    }
+    for (const anchor of anchors) {
       const id = commentID(anchor);
       if (!id || !visible(anchor)) continue;
       const row = readRow(anchor, id);
@@ -124,16 +152,38 @@
         changed = true;
       }
     }
-    if (changed) {
-      clearTimeout(saveTimer);
+    if (changed && !saveTimer) {
       saveTimer = setTimeout(persist, 500);
     }
+  }
+
+  function collectMutations(records) {
+    const scopes = new Set();
+    for (const record of records) {
+      let scope = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
+      // A text/media change may be next to its permalink, rather than contain it.
+      // Walk only to the nearest affected comment scope instead of rescanning the
+      // entire post for every animation or like-count update elsewhere on the page.
+      while (scope?.isConnected) {
+        const hasComment = (scope.matches('a[href]') && commentID(scope)) ||
+          [...scope.querySelectorAll('a[href]')].some(commentID);
+        if (hasComment) {
+          scopes.add(scope);
+          break;
+        }
+        if (scope.matches('main, article, [role="dialog"], body, html')) break;
+        scope = scope.parentElement;
+      }
+    }
+    const roots = [...scopes].filter(scope => ![...scopes].some(other => other !== scope && other.contains(scope)));
+    // Capture this DOM state before virtualized rows are replaced on the next
+    // scroll/frame. A trailing debounce loses every intermediate batch.
+    if (roots.length) scan(roots);
   }
 
   function pause(reason = "Paused. Export now, or resume to collect more.") {
     running = false;
     observer?.disconnect();
-    clearTimeout(scanTimer);
     clearTimeout(loadTimer);
     status = reason;
     if (initialized) persist();
@@ -202,11 +252,9 @@
       running = true;
       idle = 0;
       lastCount = rows.size;
-      observer = new MutationObserver(() => {
-        clearTimeout(scanTimer);
-        scanTimer = setTimeout(() => scan(), 250);
-      });
-      observer.observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["src", "alt", "aria-label", "poster"]});
+      observer = new MutationObserver(collectMutations);
+      observer.observe(document.body, {childList: true, subtree: true, characterData: true, attributes: true,
+        attributeFilter: ["href", "dir", "src", "srcset", "alt", "aria-label", "poster", "class", "style", "hidden"]});
       advance();
     } else if (message.type === 'pause') {
       scan();

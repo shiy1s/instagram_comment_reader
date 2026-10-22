@@ -123,3 +123,7 @@ The ZIP is tracked so it can be downloaded from GitHub. Regenerate it with
 Chrome extension v1.1 scrolls only the comments panel, supports username-prefixed
 post URLs, and exports image/GIF metadata. The standalone analyzer includes custom
 negative rules and manual image review. See [the update and image review instructions](EXTENSION-START-HERE.md#update-to-version-11-and-review-image-comments).
+
+Version 1.1.1 fixes undercounting when comments are rapidly replaced while scrolling
+or existing links are reused for new comments. Update the files, reload the extension,
+and refresh the Instagram post before resuming. See [the counter fix instructions](EXTENSION-START-HERE.md#update-to-version-111).

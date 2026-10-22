@@ -85,6 +85,17 @@ Browser tests use synthetic fixtures. Live signed-in Instagram collection and
 full-post coverage have not been verified in the cloud environment.
 There is no need to paste code into Chrome's developer Console.
 
+## Update to version 1.1.1
+
+Version 1.1.1 fixes missed comments during rapid scrolling: rows are collected
+as they change, including reused comment links, instead of waiting for the page
+to stop changing. The counter and CSV use the same saved, unique comment IDs;
+scrolling back over an already collected comment does not count it again.
+Saved progress remains available. After updating and resuming, scroll back over
+previously visited comments to capture any rows the older version missed.
+
+Follow the reload steps below to activate the fix in an already open post.
+
 ## Update to version 1.1 and review image comments
 
 In your repository folder, run `git pull --ff-only origin main`. If you installed

@@ -86,6 +86,85 @@ class ExtensionBrowserTests(unittest.TestCase):
         self.page.evaluate("html => document.querySelector('ul').insertAdjacentHTML('beforeend', html)", comment(3, "After pause"))
         self.assertEqual(self.command("status")["state"]["count"], 2)
 
+    def test_counts_every_comment_when_scroll_recycles_over_100_rows(self):
+        self.open_fixture("")
+        self.command("start")
+        self.page.evaluate("""async batches => {
+            const list = document.querySelector('ul');
+            for (const html of batches) {
+                list.innerHTML = html;
+                await new Promise(resolve => setTimeout(resolve, 10));
+            }
+        }""", [comment(identifier, f"Comment {identifier}") for identifier in range(1, 121)])
+        self.page.wait_for_timeout(400)
+        self.assertEqual(self.command("status")["state"]["count"], 120)
+        expected = {f"ig:{identifier}": f"Comment {identifier}" for identifier in range(1, 121)}
+        self.assertEqual({row["comment_id"]: row["comment"] for row in self.rows()}, expected)
+        self.command("pause")
+        self.assertEqual(self.page.evaluate("Object.values(window.saved)[0].rows.length"), 120)
+        self.command("start")
+        self.page.evaluate("html => document.querySelector('ul').innerHTML = html", comment(1, "Comment 1"))
+        self.assertEqual(self.command("pause")["state"]["count"], 120)
+        self.assertEqual({row["comment_id"]: row["comment"] for row in self.rows()}, expected)
+
+    def test_recycled_permalink_counts_identical_text_as_distinct_comments(self):
+        self.open_fixture(comment(1, "Same text"))
+        self.command("start")
+        self.page.evaluate("""async () => {
+            const permalink = document.querySelector('a[href*="/c/"]');
+            for (let identifier = 2; identifier <= 15; identifier++) {
+                permalink.href = `/p/DctWzhYxElg/c/${identifier}/`;
+                await new Promise(resolve => setTimeout(resolve, 30));
+            }
+        }""")
+        self.page.wait_for_timeout(400)
+        self.assertEqual(self.command("status")["state"]["count"], 15)
+        self.assertEqual({row["comment"] for row in self.rows()}, {"Same text"})
+
+    def test_deeply_wrapped_permalink_keeps_its_comment(self):
+        permalink = '<a href="/p/DctWzhYxElg/c/1/"><time>2d</time></a>'
+        html = ('<li><h3><a href="/person/">Person</a></h3>'
+                '<span dir="auto">Deep comment</span>' + '<div>' * 16 + permalink +
+                '</div>' * 16 + '</li>')
+        self.open_fixture(html)
+        self.assertEqual(self.command("start")["state"]["count"], 1)
+        self.assertEqual([row["comment"] for row in self.rows()], ["Deep comment"])
+
+    def test_div_parent_and_nested_reply_are_counted_separately(self):
+        html = ('<div><h3><a href="/parent/">Parent author</a></h3>'
+                '<span dir="auto">Parent comment</span>'
+                '<div><a href="/p/DctWzhYxElg/c/1/"><time>2d</time></a></div>' +
+                comment(2, "Nested reply", "div").replace('/c/2/', '/c/1/r/2/') + '</div>')
+        self.open_fixture(html)
+        self.assertEqual(self.command("start")["state"]["count"], 2)
+        self.assertEqual({row["comment_id"]: row["comment"] for row in self.rows()},
+                         {"ig:1": "Parent comment", "ig:2": "Nested reply"})
+
+    def test_div_rows_exclude_caption_and_other_post_content(self):
+        html = ('<div><h3><a href="/owner/">Post author</a></h3>'
+                '<span dir="auto">Post caption</span></div>' +
+                comment(1, "First comment", "div") + comment(2, "Second comment", "div") +
+                comment(3, "Other post comment", "div").replace('DctWzhYxElg', 'OtherPost'))
+        self.open_fixture(html)
+        self.assertEqual(self.command("start")["state"]["count"], 2)
+        self.assertEqual({row["comment_id"]: row["comment"] for row in self.rows()},
+                         {"ig:1": "First comment", "ig:2": "Second comment"})
+
+    def test_nested_div_reply_media_stays_with_its_comment(self):
+        parent_media = '<img width="200" height="200" src="https://www.instagram.com/parent.jpg" alt="Parent image">'
+        reply_media = '<img width="200" height="200" src="https://www.instagram.com/reply.jpg" alt="Reply image">'
+        html = ('<div><h3><a href="/parent/">Parent author</a></h3>'
+                '<span dir="auto">Parent comment</span>' + parent_media +
+                '<div><a href="/p/DctWzhYxElg/c/1/"><time>2d</time></a></div>' +
+                comment(2, reply_media, "div").replace('/c/2/', '/c/1/r/2/') + '</div>')
+        self.open_fixture(html)
+        self.assertEqual(self.command("start")["state"]["count"], 2)
+        rows = {row["comment_id"]: row for row in self.rows()}
+        self.assertEqual(rows["ig:1"]["comment"], "Parent comment")
+        self.assertEqual(rows["ig:2"]["comment"], "")
+        self.assertEqual([item["description"] for item in json.loads(rows["ig:1"]["media"])], ["Parent image"])
+        self.assertEqual([item["description"] for item in json.loads(rows["ig:2"]["media"])], ["Reply image"])
+
     def test_automatic_expansion_does_not_click_like(self):
         html = comment(1, "Original") + '<button id="more">View replies (1)</button><button onclick="window.liked=true">Like</button>'
         self.open_fixture(html)
@@ -163,7 +242,7 @@ class ExtensionBrowserTests(unittest.TestCase):
     def test_extension_installation_when_browser_allows_it(self):
         with tempfile.TemporaryDirectory() as directory:
             context = self.playwright.chromium.launch_persistent_context(
-                directory, headless=True,
+                directory, headless=True, channel="chromium",
                 executable_path="/usr/lib/chromium/chromium" if Path("/usr/lib/chromium/chromium").exists() else shutil.which("chromium"),
                 ignore_default_args=["--disable-extensions"], args=["--enable-unsafe-extension-debugging"],
             )
