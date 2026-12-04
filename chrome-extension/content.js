@@ -119,6 +119,10 @@
     const time = row.querySelector("time");
     const timestamp = time?.getAttribute("datetime") || time?.textContent.trim() || "";
     const permalink = commentPermalink(row);
+    const hasReplyControl = [...row.querySelectorAll("button, [role='button']")].some((button) =>
+      /^reply$/i.test((button.getAttribute("aria-label") || button.textContent || "").trim())
+    );
+    if (!permalink && !hasReplyControl) return null;
 
     const likeText = [...row.querySelectorAll("button, [role='button'], span")]
       .map((element) => (element.getAttribute("aria-label") || "") + " " + (element.textContent || ""))
