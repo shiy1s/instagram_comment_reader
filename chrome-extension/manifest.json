@@ -4,7 +4,6 @@
   "version": "2.0.0",
   "description": "Collect comments from the Instagram post or reel open in the active tab and export them to CSV.",
   "permissions": ["activeTab", "scripting", "storage", "unlimitedStorage", "downloads"],
-  "host_permissions": ["https://www.instagram.com/*"],
   "background": {
     "service_worker": "background.js"
   },

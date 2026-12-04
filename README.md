@@ -13,7 +13,7 @@ chrome-extension/
 └── background.js
 ```
 
-There is no Python runtime, Playwright, BeautifulSoup, or external service.
+No Python runtime or external service is required.
 
 ## Install
 
