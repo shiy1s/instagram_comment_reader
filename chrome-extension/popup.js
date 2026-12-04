@@ -1,58 +1,102 @@
-let tabId;
-let ready = false;
-const byId = id => document.getElementById(id);
+const $ = (id) => document.getElementById(id);
 
-function showError(error) {
-  byId("error").textContent = error.message || String(error);
+let activeTabId = null;
+let validPost = false;
+let pollHandle = null;
+
+function getPostId(urlString) {
+  try {
+    const url = new URL(urlString);
+    if (!["instagram.com", "www.instagram.com"].includes(url.hostname)) return null;
+    const match = url.pathname.match(/^\/(p|reel)\/([A-Za-z0-9_-]+)\/?$/);
+    return match ? match[2] : null;
+  } catch {
+    return null;
+  }
 }
 
-function display(state) {
-  byId("count").textContent = state.count.toLocaleString();
-  byId("post").textContent = state.post;
-  byId("status").textContent = state.status;
-  byId("start").disabled = !ready || state.running;
-  byId("pause").disabled = !state.running;
-  byId("export").disabled = state.count === 0;
-  byId("clear").disabled = state.count === 0;
-  if (state.storageError) showError(new Error(state.storageError));
+function render(state) {
+  $("count").textContent = Number(state.count || 0).toLocaleString();
+  $("status").textContent = state.status || "Idle";
+  $("start").disabled = !validPost || Boolean(state.running);
+  $("stop").disabled = !validPost || !state.running;
+  if (state.postUrl) $("post").textContent = state.postUrl;
 }
 
-async function command(type, extra = {}) {
-  const result = await chrome.tabs.sendMessage(tabId, {namespace: "messi-comments", type, ...extra});
-  if (!result || !result.ok) throw new Error(result?.error || "Reload the post and reopen this extension.");
-  display(result.state);
-  return result;
+function showError(message) {
+  $("error").textContent = message || "";
+}
+
+async function sendToContent(type, extra = {}) {
+  if (activeTabId === null) throw new Error("No active Instagram post tab was found.");
+  const response = await chrome.tabs.sendMessage(activeTabId, {
+    target: "instagram-comment-collector",
+    type,
+    ...extra
+  });
+  if (!response?.ok) throw new Error(response?.error || "The content script did not respond. Reload the Instagram tab and try again.");
+  if (response.state) render(response.state);
+  return response;
 }
 
 async function initialize() {
-  const [tab] = await chrome.tabs.query({active: true, currentWindow: true});
-  if (!tab?.url) throw new Error("Open an Instagram post first.");
-  const url = new URL(tab.url);
-  if (!['instagram.com', 'www.instagram.com'].includes(url.hostname) ||
-      !/^\/(?:[A-Za-z0-9_.]+\/)?(p|reel)\/[A-Za-z0-9_-]+(?:\/|$)/.test(url.pathname)) {
-    throw new Error("Open the post directly, for example https://www.instagram.com/p/DctWzhYxElg/.");
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id || !tab.url) throw new Error("Open an Instagram post or reel first.");
+
+  const postId = getPostId(tab.url);
+  if (!postId) {
+    $("post").textContent = "This is not a supported Instagram post or reel page.";
+    throw new Error("Open a post URL (/p/...) or reel URL (/reel/...) and click the extension again.");
   }
-  tabId = tab.id;
-  await chrome.scripting.executeScript({target: {tabId}, files: ["collector.js"]});
-  await command("initialize", {tabId});
-  ready = true;
-  await command("status");
-}
 
-for (const type of ["start", "pause", "export", "clear"]) {
-  byId(type).addEventListener("click", async () => {
-    byId("error").textContent = "";
-    if (type === "clear" && !confirm("Delete the saved collection for this tab? Export it first if you want to keep it.")) return;
-    try {
-      await command(type, {auto: byId("auto").checked});
-    } catch (error) { showError(error); }
+  activeTabId = tab.id;
+  validPost = true;
+  $("post").textContent = tab.url;
+
+  await chrome.scripting.executeScript({
+    target: { tabId: activeTabId },
+    files: ["content.js"]
   });
+
+  await sendToContent("INITIALIZE", { tabId: activeTabId });
+  await sendToContent("STATUS");
+
+  pollHandle = setInterval(async () => {
+    try {
+      await sendToContent("STATUS");
+    } catch (error) {
+      showError(error.message);
+    }
+  }, 900);
 }
 
-initialize().catch(error => {
-  byId("status").textContent = "Open a post to begin.";
-  showError(error);
+$("start").addEventListener("click", async () => {
+  showError("");
+  $("start").disabled = true;
+  try {
+    await sendToContent("START");
+  } catch (error) {
+    showError(error.message);
+    $("start").disabled = false;
+  }
 });
-setInterval(() => {
-  if (ready) command("status").catch(showError);
-}, 1500);
+
+$("stop").addEventListener("click", async () => {
+  showError("");
+  $("stop").disabled = true;
+  try {
+    await sendToContent("STOP");
+  } catch (error) {
+    showError(error.message);
+    $("stop").disabled = false;
+  }
+});
+
+initialize().catch((error) => {
+  $("status").textContent = "Idle";
+  showError(error.message);
+});
+
+window.addEventListener("unload", () => {
+  if (pollHandle) clearInterval(pollHandle);
+});
