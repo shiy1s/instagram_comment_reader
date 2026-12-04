@@ -126,15 +126,20 @@
     saveTimer = setTimeout(() => {
       chrome.storage.local.set({
         [storageKey]: {
-          postUrl: post.url,
-          postId: post.id,
-          rows: [...comments.values()],
-          status,
-          running,
-          savedAt: new Date().toISOString()
+          postUrl: post.url, postId: post.id, rows: [...comments.values()],
+          status, running, savedAt: new Date().toISOString()
         }
       }).catch((error) => { lastError = "Could not save progress: " + error.message; });
     }, 250);
+  }
+
+  function stopTimers() {
+    clearTimeout(scrollTimer);
+    clearTimeout(scanTimer);
+    clearTimeout(saveTimer);
+    scrollTimer = null;
+    scanTimer = null;
+    saveTimer = null;
   }
 
   function scan() {
@@ -142,7 +147,8 @@
     const activePost = currentPost();
     if (!activePost || activePost.id !== post.id) {
       running = false;
-      status = "Stopped — page changed";
+      status = "Stopped";
+      lastError = "The active tab navigated away from this post or reel.";
       stopTimers();
       observer?.disconnect();
       observer = null;
@@ -190,28 +196,17 @@
     }
   }
 
-  function stopTimers() {
-    clearTimeout(scrollTimer);
-    clearTimeout(scanTimer);
-    clearTimeout(saveTimer);
-    scrollTimer = null;
-    scanTimer = null;
-    saveTimer = null;
-  }
-
   function autoScroll() {
     if (!running) return;
     scan();
     const scroller = commentsScroller();
+    const dialog = document.querySelector('[role="dialog"]');
+    const target = dialog || scroller;
+    clickLoadMore(target);
     if (scroller) {
-      clickLoadMore(scroller);
       scroller.scrollBy({ top: Math.max(180, Math.floor(scroller.clientHeight * 0.65)), behavior: "smooth" });
-      status = "Collecting";
-    } else {
-      const dialog = document.querySelector('[role="dialog"]');
-      if (dialog) clickLoadMore(dialog);
-      status = "Collecting — waiting for the comments panel";
     }
+    status = "Collecting";
     persistSoon();
     scrollTimer = setTimeout(autoScroll, 900 + Math.floor(Math.random() * 700));
   }
@@ -243,7 +238,7 @@
       if (saved?.postUrl === post.url && Array.isArray(saved.rows)) {
         comments = new Map(saved.rows.map((row) => [row.key, row]));
         seenKeys = new Set(comments.keys());
-        status = saved.running ? "Stopped — press Start to resume" : (saved.status || "Idle");
+        if (!running) status = saved.running ? "Stopped" : (saved.status || "Idle");
       }
       return { ok: true, state: state() };
     }
@@ -275,6 +270,7 @@
       observer?.disconnect();
       observer = null;
       status = "Stopped";
+      lastError = "";
       await chrome.storage.local.set({
         [storageKey]: {
           postUrl: post.url, postId: post.id, rows: [...comments.values()],
