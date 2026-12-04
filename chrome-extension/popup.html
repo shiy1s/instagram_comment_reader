@@ -2,32 +2,27 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Instagram Comment Collector</title>
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-<main>
-  <p class="eyebrow">INSTAGRAM / COMMENT COLLECTOR</p>
-  <h1>Collect from this tab</h1>
-  <p class="muted">Open a post in your signed-in Instagram tab. Comments stay on this computer.</p>
-  <p id="post" class="post">Checking this tab…</p>
-  <section class="counter"><strong id="count">0</strong><span>unique comments and replies saved</span></section>
-  <p id="status" role="status" aria-live="polite">Connecting…</p>
-  <label><input id="auto" type="checkbox"> Automatically scroll and expand replies</label>
-  <p class="muted small">Automatic loading recognizes English buttons. Keep the post tab open. You can scroll and expand replies yourself.</p>
-  <div class="buttons">
-    <button id="start" disabled>Start / resume</button>
-    <button id="pause" class="secondary" disabled>Pause</button>
-  </div>
-  <button id="export" class="secondary wide" disabled>Export comments.csv</button>
-  <p class="notice">Counts describe collected comments. Hidden, unloaded, or unrecognized comments may be missing. Full coverage is never assumed.</p>
-  <details><summary>Saved data</summary>
-    <p class="muted small">Saved progress survives a reload. Press Start again to resume. Other tabs have separate collections. Export before closing the tab.</p>
-    <button id="clear" class="danger" disabled>Clear this tab’s saved collection</button>
-  </details>
-  <p id="error" role="alert"></p>
-</main>
-<script src="popup.js"></script>
+  <main>
+    <p class="eyebrow">INSTAGRAM · COMMENT COLLECTOR</p>
+    <h1>Collect this post</h1>
+    <p class="hint">Open a post or reel, then start collecting its comments.</p>
+    <p id="post" class="post">Checking current tab…</p>
+    <section class="counter" aria-live="polite">
+      <strong id="count">0</strong><span>unique comments collected</span>
+    </section>
+    <p id="status" class="status" role="status" aria-live="polite">Idle</p>
+    <div class="actions">
+      <button id="start" type="button" disabled>Start</button>
+      <button id="stop" type="button" class="secondary" disabled>Stop &amp; export</button>
+    </div>
+    <p class="footnote">Keep this Instagram tab open. You can close this popup while collection continues. Open the comments first if they are collapsed.</p>
+    <p id="error" class="error" role="alert"></p>
+  </main>
+  <script src="popup.js"></script>
 </body>
 </html>

@@ -1,3 +1,0 @@
-streamlit>=1.50,<2
-playwright>=1.50,<2
-vaderSentiment==3.3.2
