@@ -8,7 +8,7 @@
     const match = location.pathname.match(POST_PATH);
     return match ? { id: match[1], url: location.href.split("?")[0] } : null;
   };
-  const post = currentPost();
+  let post = currentPost();
   if (!post) return;
 
   let tabId = null;
@@ -247,8 +247,20 @@
 
   async function handle(message) {
     if (message.type === "initialize") {
-      if (!Number.isInteger(message.tabId) || message.postId !== post.id) {
-        throw new Error("The active tab is no longer the same Instagram post or reel.");
+      const activePost = currentPost();
+      if (!Number.isInteger(message.tabId) || !activePost || message.postId !== activePost.id) {
+        throw new Error("The active tab is no longer on an Instagram post or reel.");
+      }
+      if (post.id !== activePost.id) {
+        running = false;
+        stopTimers();
+        observer?.disconnect();
+        observer = null;
+        post = activePost;
+        comments = new Map();
+        seenKeys = new Set();
+        status = "Idle";
+        lastError = "";
       }
       tabId = message.tabId;
       storageKey = "instagram-comment-collector:" + tabId + ":" + post.id;
