@@ -12,7 +12,7 @@ A browser-only Chrome Manifest V3 extension that collects comments from the Inst
 - Deduplicates by comment ID when available; otherwise uses username + comment text + timestamp.
 - Saves progress locally using chrome.storage.
 - Automatically downloads a CSV when Stop is pressed.
-- No Python, Playwright, BeautifulSoup, external service, or Instagram API calls.
+- Runs entirely in Chrome with plain JavaScript; no external collector or server.
 
 ## Install
 
