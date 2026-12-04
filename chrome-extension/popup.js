@@ -21,6 +21,7 @@ function render(state) {
   $("start").disabled = !validPost || Boolean(state.running);
   $("stop").disabled = !validPost || !state.running;
   if (state.postUrl) $("post").textContent = state.postUrl;
+  if (state.error) showError(state.error);
 }
 
 function showError(message) {

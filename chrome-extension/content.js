@@ -246,7 +246,9 @@
 
   function expandMoreButtons(scrollContainer) {
     const pattern = /^(?:load|view|see|show)\s+(?:(?:all|more|previous|\d[\d,.]*)\s+)*(?:comments|replies)(?:\s*\(?\d[\d,.]*\)?)?$/i;
-    const scope = scrollContainer === document.scrollingElement ? document : scrollContainer;
+    const scope = scrollContainer === document.scrollingElement
+      ? (findPostContainer() || document)
+      : scrollContainer;
     for (const button of scope.querySelectorAll("button, [role='button']")) {
       if (!visible(button) || button.disabled || button.getAttribute("aria-disabled") === "true") continue;
       const label = normalizeText(button.getAttribute("aria-label") || button.textContent);
@@ -279,17 +281,8 @@
 
   function startObserver() {
     observer?.disconnect();
-    observer = new MutationObserver((mutations) => {
-      if (!running) return;
-      for (const mutation of mutations) {
-        const target = mutation.target.nodeType === Node.ELEMENT_NODE
-          ? mutation.target
-          : mutation.target.parentElement;
-        if (target) collectFrom(target);
-        for (const node of mutation.addedNodes || []) {
-          if (node.nodeType === Node.ELEMENT_NODE) collectFrom(node);
-        }
-      }
+    observer = new MutationObserver(() => {
+      if (running) collectFrom(document);
     });
     observer.observe(document.documentElement, {
       subtree: true,
