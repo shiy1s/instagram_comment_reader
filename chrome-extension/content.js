@@ -46,8 +46,9 @@
       try {
         const url = new URL(anchor.getAttribute("href"), location.origin);
         if (!["instagram.com", "www.instagram.com"].includes(url.hostname)) continue;
-        const match = url.pathname.match(/\/c\/(\d+)(?:\/r\/(\d+))?/);
-        if (match) return { id: match[2] || match[1], isReply: Boolean(match[2]) };
+        const match = url.pathname.match(/\\/(?:[^/]+\\/)?(?:p|reel)\\/([^/]+)\\/c\\/(\\d+)(?:\\/r\\/(\\d+))?/);
+        if (!match || match[1] !== post.id) continue;
+        return { id: match[3] || match[2], isReply: Boolean(match[3]) };
       } catch { /* Ignore malformed links. */ }
     }
     return null;
