@@ -1,42 +1,29 @@
-const activeUrls = new Map();
+let activeBlobUrls = new Set();
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.target !== "offscreen" || message.type !== "download-csv") return false;
+  if (message?.target !== "offscreen") return false;
 
-  (async () => {
-    if (typeof message.csv !== "string" || typeof message.filename !== "string") {
-      throw new Error("Invalid CSV download request.");
-    }
-    const blob = new Blob([message.csv], { type: "text/csv;charset=utf-8" });
-    const objectUrl = URL.createObjectURL(blob);
+  if (message.type === "create-blob") {
     try {
-      const downloadId = await chrome.downloads.download({
-        url: objectUrl,
-        filename: message.filename,
-        saveAs: false,
-        conflictAction: "uniquify"
-      });
-      activeUrls.set(downloadId, objectUrl);
-      sendResponse({ ok: true, downloadId });
+      if (typeof message.csv !== "string") throw new Error("CSV content is missing.");
+      const blob = new Blob([message.csv], { type: "text/csv;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      activeBlobUrls.add(url);
+      sendResponse({ ok: true, url });
     } catch (error) {
-      URL.revokeObjectURL(objectUrl);
-      throw error;
+      sendResponse({ ok: false, error: error.message });
     }
-  })().catch((error) => sendResponse({ ok: false, error: error.message }));
-
-  return true;
-});
-
-chrome.downloads.onChanged.addListener((delta) => {
-  if (!delta.state || !["complete", "interrupted"].includes(delta.state.current)) return;
-  const objectUrl = activeUrls.get(delta.id);
-  if (objectUrl) {
-    URL.revokeObjectURL(objectUrl);
-    activeUrls.delete(delta.id);
+    return false;
   }
-  chrome.runtime.sendMessage({
-    target: "background",
-    type: "download-finished",
-    downloadId: delta.id
-  }).catch(() => {});
+
+  if (message.type === "revoke-blob") {
+    if (typeof message.url === "string" && activeBlobUrls.has(message.url)) {
+      URL.revokeObjectURL(message.url);
+      activeBlobUrls.delete(message.url);
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  return false;
 });

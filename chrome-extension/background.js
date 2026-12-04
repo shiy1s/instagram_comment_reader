@@ -1,42 +1,88 @@
+let offscreenCreation = null;
+
 async function ensureOffscreenDocument() {
   const url = chrome.runtime.getURL("offscreen.html");
   const contexts = await chrome.runtime.getContexts({
     contextTypes: ["OFFSCREEN_DOCUMENT"],
     documentUrls: [url]
   });
-  if (contexts.length === 0) {
-    await chrome.offscreen.createDocument({
+  if (contexts.length > 0) return;
+  if (!offscreenCreation) {
+    offscreenCreation = chrome.offscreen.createDocument({
       url: "offscreen.html",
       reasons: ["BLOBS"],
-      justification: "Create a Blob URL for downloading large CSV files without putting the CSV into a URL."
+      justification: "Create a Blob URL for downloading large CSV files."
     });
+  }
+  try {
+    await offscreenCreation;
+  } finally {
+    offscreenCreation = null;
   }
 }
 
-chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (message?.target !== "background") return false;
+async function cleanupDownload(downloadId) {
+  const key = "csv-download:" + downloadId;
+  const saved = (await chrome.storage.session.get(key))[key];
+  if (!saved?.url) return;
 
-  if (message.type === "download-csv") {
-    (async () => {
-      if (typeof message.csv !== "string" || typeof message.filename !== "string") {
-        throw new Error("The CSV export data is missing.");
-      }
-      await ensureOffscreenDocument();
-      const result = await chrome.runtime.sendMessage({
-        target: "offscreen",
-        type: "download-csv",
-        csv: message.csv,
-        filename: message.filename
-      });
-      if (!result?.ok) throw new Error((result && result.error) || "The download could not be started.");
-      sendResponse(result);
-    })().catch((error) => sendResponse({ ok: false, error: error.message }));
-    return true;
-  }
+  try {
+    await chrome.runtime.sendMessage({
+      target: "offscreen",
+      type: "revoke-blob",
+      url: saved.url
+    });
+  } catch { /* The offscreen document may already be closed. */ }
 
-  if (message.type === "download-finished") {
+  await chrome.storage.session.remove(key);
+  const remaining = await chrome.storage.session.get(null);
+  const hasActiveDownloads = Object.keys(remaining).some((name) => name.startsWith("csv-download:"));
+  if (!hasActiveDownloads) {
     chrome.offscreen.closeDocument().catch(() => {});
-    return false;
   }
-  return false;
+}
+
+chrome.downloads.onChanged.addListener((delta) => {
+  if (!delta.state || !["complete", "interrupted"].includes(delta.state.current)) return;
+  cleanupDownload(delta.id).catch(() => {});
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.target !== "background" || message.type !== "download-csv") return false;
+
+  (async () => {
+    if (typeof message.csv !== "string" || typeof message.filename !== "string") {
+      throw new Error("The CSV export data is missing.");
+    }
+
+    await ensureOffscreenDocument();
+    const blobResult = await chrome.runtime.sendMessage({
+      target: "offscreen",
+      type: "create-blob",
+      csv: message.csv
+    });
+    if (!blobResult?.ok || !blobResult.url) {
+      throw new Error((blobResult && blobResult.error) || "Could not prepare the CSV file.");
+    }
+
+    const downloadId = await chrome.downloads.download({
+      url: blobResult.url,
+      filename: message.filename,
+      saveAs: false,
+      conflictAction: "uniquify"
+    });
+
+    const key = "csv-download:" + downloadId;
+    await chrome.storage.session.set({ [key]: { url: blobResult.url } });
+
+    // Handle the unlikely case where the download completed before its ID was saved.
+    const items = await chrome.downloads.search({ id: downloadId });
+    if (items[0] && ["complete", "interrupted"].includes(items[0].state)) {
+      await cleanupDownload(downloadId);
+    }
+
+    sendResponse({ ok: true, downloadId });
+  })().catch((error) => sendResponse({ ok: false, error: error.message }));
+
+  return true;
 });
