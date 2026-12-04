@@ -70,7 +70,20 @@
 
   function findCommentRows() {
     const rows = new Set();
-    const authors = [...document.querySelectorAll("a[href]")].filter((a) => visible(a) && isProfileLink(a));
+    const dialog = document.querySelector('[role="dialog"]');
+    const main = document.querySelector("main");
+    const articles = main ? [...main.querySelectorAll("article")] : [];
+    const currentArticle = articles.find((article) => {
+      for (const anchor of article.querySelectorAll("a[href]")) {
+        try {
+          const url = new URL(anchor.getAttribute("href"), location.origin);
+          if (url.pathname.includes("/" + post.id + "/c/")) return true;
+        } catch { /* Ignore malformed links. */ }
+      }
+      return false;
+    }) || articles[0];
+    const scope = dialog || currentArticle || main || document.body;
+    const authors = [...scope.querySelectorAll("a[href]")].filter((a) => visible(a) && isProfileLink(a));
 
     for (const authorLink of authors) {
       let row = authorLink.closest("li");
