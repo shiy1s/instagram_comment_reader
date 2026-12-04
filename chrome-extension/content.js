@@ -69,8 +69,7 @@
       .join(" ").replace(/\s+/g, " ").trim();
   }
 
-  function findCommentRows() {
-    const rows = new Set();
+  function commentsRoot() {
     const dialog = document.querySelector('[role="dialog"]');
     const main = document.querySelector("main");
     const articles = main ? [...main.querySelectorAll("article")] : [];
@@ -83,14 +82,19 @@
       }
       return false;
     }) || articles[0];
-    const scope = dialog || currentArticle || main || document.body;
+    return dialog || currentArticle || main || document.body;
+  }
+
+  function findCommentRows() {
+    const rows = new Set();
+    const scope = commentsRoot();
     const authors = [...scope.querySelectorAll("a[href]")].filter((a) => visible(a) && isProfileLink(a));
 
     for (const authorLink of authors) {
       let row = authorLink.closest("li");
       if (!row) {
         for (let node = authorLink.parentElement, depth = 0; node && depth < 12; node = node.parentElement, depth += 1) {
-          if (node.matches("main, article, body, html, [role='dialog']")) break;
+          if (node === scope || node.matches("main, article, body, html, [role='dialog']")) break;
           const profileCount = [...node.querySelectorAll("a[href]")].filter(isProfileLink).length;
           const hasTime = Boolean(node.querySelector("time"));
           const text = textFromRow(node, authorLink.textContent.trim());
@@ -191,16 +195,36 @@
   }
 
   function commentsScroller() {
-    for (const row of findCommentRows()) {
+    const rows = findCommentRows();
+    for (const row of rows) {
       for (let node = row.parentElement; node && node !== document.body; node = node.parentElement) {
         const style = getComputedStyle(node);
         if (node.clientHeight > 100 && node.scrollHeight > node.clientHeight + 20 &&
             ["auto", "scroll"].includes(style.overflowY)) return node;
       }
     }
-    const dialog = document.querySelector('[role="dialog"]');
-    if (dialog && dialog.scrollHeight > dialog.clientHeight + 20) return dialog;
-    return null;
+
+    const root = commentsRoot();
+    const controls = [...root.querySelectorAll("button, [role='button']")].filter((button) =>
+      /(comments|replies)/i.test((button.getAttribute("aria-label") || "") + " " + (button.textContent || ""))
+    );
+    for (const control of controls) {
+      for (let node = control.parentElement; node && node !== root.parentElement; node = node.parentElement) {
+        const style = getComputedStyle(node);
+        if (node.clientHeight > 100 && node.scrollHeight > node.clientHeight + 20 &&
+            ["auto", "scroll"].includes(style.overflowY)) return node;
+        if (node === root) break;
+      }
+    }
+
+    const candidates = [root, ...root.querySelectorAll("*")].filter((node) => {
+      if (!visible(node) || node.clientHeight <= 100 || node.scrollHeight <= node.clientHeight + 20) return false;
+      const style = getComputedStyle(node);
+      return ["auto", "scroll"].includes(style.overflowY) &&
+        /(comment|repl)/i.test(node.textContent || "");
+    });
+    candidates.sort((a, b) => a.clientHeight - b.clientHeight);
+    return candidates[0] || null;
   }
 
   function clickLoadMore(scope) {
@@ -217,10 +241,9 @@
   function autoScroll() {
     if (!running) return;
     scan();
+    const root = commentsRoot();
+    clickLoadMore(root);
     const scroller = commentsScroller();
-    const dialog = document.querySelector('[role="dialog"]');
-    const target = dialog || scroller;
-    clickLoadMore(target);
     if (scroller) {
       scroller.scrollBy({ top: Math.max(180, Math.floor(scroller.clientHeight * 0.65)), behavior: "smooth" });
     }
