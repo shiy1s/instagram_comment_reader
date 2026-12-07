@@ -1,382 +1,437 @@
 (() => {
-  const INSTANCE_KEY = "__instagramCommentCollectorV2";
-  if (window[INSTANCE_KEY]) return;
+  "use strict";
+  const KEY = "__igCommentCollectorV3";
+  if (window[KEY]) return;
+  window[KEY] = true;
 
-  const POST_MATCH = location.pathname.match(/^\/(p|reel)\/([A-Za-z0-9_-]+)\/?$/);
-  if (!["www.instagram.com", "instagram.com"].includes(location.hostname) || !POST_MATCH) return;
+  const HOSTS = ["www.instagram.com", "instagram.com"];
+  const POST_PATH_RE = /^\/(?:[A-Za-z0-9_.]+\/)?(p|reel|reels|tv)\/([A-Za-z0-9_-]+)(?:\/|$)/;
+  const PERMALINK_RE = /\/(?:p|reel|reels|tv)\/([A-Za-z0-9_-]+)\/c\/(\d+)(?:\/r\/(\d+))?/;
+  const RESERVED = new Set(["explore", "accounts", "direct", "reels", "reel", "stories", "p", "tv", "about", "legal"]);
+  const NOISE_RE = /^(?:reply|like|liked|see translation|hide|view|edited|pinned|verified|author|creator|follow|·|\d+\s*[smhdwy]|\d[\d.,]*\s*[km]?\s*likes?)$/i;
+  const LIKE_RE = /^(\d[\d.,]*)\s*([kKmM])?\s+(?:likes?|me gusta|j['’]aime)$/i;
+  const MORE_RE = /^(?:load|view|see|show)\s+(?:(?:all|more|previous|\d[\d,.]*)\s+)*(?:comments|replies)(?:\s*\(?\d[\d,.]*\)?)?$/i;
 
-  const postId = POST_MATCH[2];
-  const postUrl = `https://www.instagram.com/${POST_MATCH[1]}/${postId}/`;
-  let storageKey = null;
   let tabId = null;
+  let post = null;
   let rows = new Map();
   let running = false;
-  let initialized = false;
+  let status = "Idle";
+  let lastError = "";
   let observer = null;
   let timer = null;
   let saveTimer = null;
-  let lastError = "";
-  const clickedButtons = new WeakSet();
+  let collectTimer = null;
+  let liveRowEls = [];
+  let lastCount = 0;
+  let stallTicks = 0;
+  let containerSkip = 0;
+  let lastGrowthAt = Date.now();
+  const clickInfo = new WeakMap();
 
-  const state = () => ({
-    count: rows.size,
-    running,
-    status: window[INSTANCE_KEY].status || "Idle",
-    postUrl,
-    error: lastError
-  });
-
-  function visible(element) {
-    if (!element || !element.isConnected) return false;
-    const style = getComputedStyle(element);
-    return element.getClientRects().length > 0 &&
-      style.display !== "none" &&
-      style.visibility !== "hidden";
+  // ---------- page / post detection (re-evaluated every time: Instagram is a single-page app) ----------
+  function getPost() {
+    if (!HOSTS.includes(location.hostname)) return null;
+    const match = location.pathname.match(POST_PATH_RE);
+    return match ? { id: match[2], url: `https://www.instagram.com/${match[1]}/${match[2]}/` } : null;
   }
 
-  function normalizeText(value) {
-    return String(value || "").replace(/\s+/g, " ").trim();
+  const storageKey = () => `igc:${tabId}:${post.id}`;
+  const jobKey = () => `igx:${tabId}:${post.id}`;
+
+  // ---------- small DOM helpers ----------
+  function visible(el) {
+    if (!el || !el.isConnected) return false;
+    const style = getComputedStyle(el);
+    return el.getClientRects().length > 0 && style.display !== "none" && style.visibility !== "hidden";
   }
 
-  function commentIdFromAnchor(anchor) {
+  const clean = (value) => String(value == null ? "" : value).normalize("NFC").replace(/[\u200B\u200C\u200E\u200F\u2060\uFEFF]/g, "").replace(/\s+/g, " ").trim();
+
+  function parsePermalink(anchor) {
     try {
-      const href = new URL(anchor.getAttribute("href"), location.origin);
-      if (!["www.instagram.com", "instagram.com"].includes(href.hostname)) return null;
-      const match = href.pathname.match(/^\/(?:[A-Za-z0-9_.]+\/)?(?:p|reel)\/([^/]+)\/c\/(\d+)(?:\/r\/(\d+))?\/?$/);
-      if (!match || match[1] !== postId) return null;
-      return match[3] || match[2];
+      const url = new URL(anchor.getAttribute("href"), location.origin);
+      if (!HOSTS.includes(url.hostname)) return null;
+      const match = url.pathname.match(PERMALINK_RE);
+      if (!match || !post || match[1] !== post.id) return null;
+      return { id: match[3] || match[2], parent: match[3] ? match[2] : "", isReply: Boolean(match[3]) };
     } catch {
       return null;
     }
   }
 
-  function findCommentRow(permalink) {
-    const listItem = permalink?.closest("li");
-    if (listItem) return listItem;
+  function usernameFromAnchor(anchor) {
+    try {
+      const url = new URL(anchor.href, location.origin);
+      if (!HOSTS.includes(url.hostname)) return "";
+      const match = url.pathname.match(/^\/([A-Za-z0-9_.]{1,30})\/?$/);
+      return match && !RESERVED.has(match[1].toLowerCase()) ? match[1] : "";
+    } catch {
+      return "";
+    }
+  }
 
-    let current = permalink?.parentElement;
-    while (current && current !== document.body && current !== document.documentElement) {
-      const hasAuthor = [...current.querySelectorAll("a[href]")].some((anchor) => {
-        if (anchor === permalink || commentIdFromAnchor(anchor)) return false;
-        try {
-          return /^\/[A-Za-z0-9_.]+\/?$/.test(new URL(anchor.href, location.origin).pathname);
-        } catch {
-          return false;
-        }
-      });
-      if (hasAuthor && current.querySelector('[dir="auto"]')) return current;
-      current = current.parentElement;
+  // True if el contains permalinks of comments that are neither this comment nor one of its replies.
+  function hasForeignPermalink(el, ownId) {
+    for (const anchor of el.querySelectorAll('a[href*="/c/"]')) {
+      const parsed = parsePermalink(anchor);
+      if (parsed && parsed.id !== ownId && parsed.parent !== ownId) return true;
+    }
+    return false;
+  }
+
+  // True if a block holds another comment's permalink but not ours: it belongs to a different comment.
+  function blockBelongsToOther(block, ownId) {
+    let other = false;
+    for (const anchor of block.querySelectorAll('a[href*="/c/"]')) {
+      const parsed = parsePermalink(anchor);
+      if (!parsed) continue;
+      if (parsed.id === ownId) return false;
+      other = true;
+    }
+    return other;
+  }
+
+  // The element that holds exactly one comment (its header, text, time, likes).
+  function findCommentRow(anchor, ownId) {
+    const item = anchor.closest("li");
+    if (item) return item;
+    for (let cur = anchor.parentElement; cur && cur !== document.body; cur = cur.parentElement) {
+      if (hasForeignPermalink(cur, ownId)) break;
+      const hasUser = [...cur.querySelectorAll("a[href]")].some((a) => a !== anchor && !parsePermalink(a) && usernameFromAnchor(a));
+      if (hasUser && cur.querySelector('[dir="auto"]')) return cur;
     }
     return null;
   }
 
-  function extractText(row) {
-    const textNodes = [...row.querySelectorAll('[dir="auto"]')].filter((element) => {
-      if (!visible(element)) return false;
-      if (row.matches("li") && element.closest("li") !== row) return false;
-      if (element.closest("a, button, time, [role='button']")) return false;
-      if (element.querySelector("button, time, [role='button']")) return false;
-      return true;
-    });
-    const topLevel = textNodes.filter((element) =>
-      !textNodes.some((other) => other !== element && other.contains(element))
-    );
-    return normalizeText(topLevel.map((element) => element.textContent).join(" "));
+  // Excludes nested replies when the row is a parent comment (ownCtx = id of the comment being read).
+  let ownCtx = "";
+  function isOwn(row, el) {
+    if (row.matches("li")) return el.closest("li") === row;
+    for (let n = el.parentElement; n && n !== row; n = n.parentElement) {
+      if (n.matches("ul, ol")) return false;
+      if (ownCtx && blockBelongsToOther(n, ownCtx)) return false;
+    }
+    return true;
+  }
+
+  function isNestedReply(row) {
+    const list = row.parentElement && row.parentElement.closest("ul, ol");
+    return Boolean(list && list.parentElement && list.parentElement.closest("li"));
   }
 
   function extractUsername(row) {
-    for (const link of row.querySelectorAll("a[href]")) {
-      if (row.matches("li") && link.closest("li") !== row) continue;
-      if (commentIdFromAnchor(link)) continue;
-      try {
-        const match = new URL(link.href, location.origin).pathname.match(/^\/([A-Za-z0-9_.]+)\/?$/);
-        const username = match?.[1];
-        if (username && !["explore", "accounts", "direct", "reels", "stories"].includes(username)) {
-          return username;
-        }
-      } catch {
-        // Ignore malformed links.
-      }
+    for (const anchor of row.querySelectorAll("a[href]")) {
+      if (!isOwn(row, anchor) || parsePermalink(anchor)) continue;
+      const name = usernameFromAnchor(anchor);
+      if (name) return name;
     }
     return "";
+  }
+
+  function extractText(row, username) {
+    const blocked = (el) => el.closest("a, button, time, [role='button']") || el.querySelector("button, time, [role='button']");
+    let nodes = [...row.querySelectorAll('[dir="auto"]')].filter((el) => visible(el) && isOwn(row, el) && !blocked(el));
+    nodes = nodes.filter((el) => !nodes.some((other) => other !== el && other.contains(el)));
+    let text = clean(nodes.map((el) => (typeof el.innerText === "string" ? el.innerText : el.textContent)).join(" "));
+
+    if (!text) { // layout without dir="auto": fall back to leaf spans, minus UI chrome
+      const leaves = [...row.querySelectorAll("span")].filter((el) => !el.querySelector("span") && visible(el) && isOwn(row, el) && !blocked(el));
+      text = clean(leaves.map((el) => clean(el.textContent)).filter((t) => t && !NOISE_RE.test(t) && t.toLowerCase() !== (username || "").toLowerCase()).join(" "));
+    }
+    if (username && text.toLowerCase().startsWith(username.toLowerCase() + " ")) text = text.slice(username.length + 1).trim();
+    return text;
   }
 
   function extractTimestamp(row) {
-    const time = row.querySelector("time[datetime]");
-    return time?.getAttribute("datetime") || normalizeText(time?.textContent);
-  }
-
-  function extractLikes(row) {
-    const controls = [...row.querySelectorAll("button[aria-label], [role='button'][aria-label]")];
-    for (const control of controls) {
-      if (row.matches("li") && control.closest("li") !== row) continue;
-      const match = (control.getAttribute("aria-label") || "").match(/([\d,.]+)\s*(?:likes?|me gusta|j'aime)/i);
-      if (match) return match[1].replace(/,/g, "");
+    for (const time of row.querySelectorAll("time")) {
+      if (!isOwn(row, time)) continue;
+      return time.getAttribute("datetime") || clean(time.textContent);
     }
     return "";
   }
 
-  function isReply(permalink, row) {
-    const href = permalink?.getAttribute("href") || "";
-    if (/\/r\/\d+/.test(href)) return true;
-    const parentList = row.parentElement?.closest("ul, ol");
-    return Boolean(parentList && parentList.parentElement?.closest("li"));
+  function parseCount(digits, suffix) {
+    if (suffix) return String(Math.round(parseFloat(digits.replace(",", ".")) * (/k/i.test(suffix) ? 1e3 : 1e6)));
+    return digits.replace(/[.,]/g, "");
   }
 
-  function makeKey(record) {
-    if (record.comment_id) return `id:${record.comment_id}`;
-    return `fallback:${record.username.toLowerCase()}|${record.comment_text}|${record.timestamp}`;
+  function extractLikes(row) {
+    for (const el of row.querySelectorAll("button, [role='button'], span, div")) {
+      if (!isOwn(row, el)) continue;
+      const label = clean(el.getAttribute("aria-label") || (el.children.length <= 1 ? el.textContent : ""));
+      if (!label || label.length > 30) continue;
+      const match = label.match(LIKE_RE);
+      if (match) return parseCount(match[1], match[2]);
+    }
+    return "";
   }
+
+  // ---------- collection ----------
+  const keyOf = (r) => (r.comment_id ? `id:${r.comment_id}` : `fb:${r.username.toLowerCase()}|${r.comment_text}|${r.timestamp}`);
 
   function saveRecord(record) {
-    if (!record.username && !record.comment_text) return;
-    const key = makeKey(record);
-    if (!rows.has(key)) rows.set(key, record);
-  }
-
-  function collectFrom(root = document) {
-    if (!running) return;
-
-    const anchors = new Set();
-    if (root.matches?.("a[href]")) anchors.add(root);
-    root.querySelectorAll?.('a[href*="/c/"]').forEach((anchor) => anchors.add(anchor));
-
-    for (const anchor of anchors) {
-      if (!visible(anchor)) continue;
-      const commentId = commentIdFromAnchor(anchor);
-      if (!commentId) continue;
-      const row = findCommentRow(anchor);
-      if (!row) continue;
-
-      saveRecord({
-        comment_id: commentId,
-        username: extractUsername(row),
-        comment_text: extractText(row),
-        timestamp: extractTimestamp(row),
-        like_count: extractLikes(row),
-        is_reply: isReply(anchor, row)
-      });
-    }
-
-    // Fallback for layouts where Instagram renders a comment row but omits its permalink.
-    const postContainer = findPostContainer();
-    if (postContainer) {
-      const candidates = [];
-      if (postContainer.matches?.("li")) candidates.push(postContainer);
-      postContainer.querySelectorAll("li").forEach((item) => candidates.push(item));
-      for (const row of candidates) {
-        if (!visible(row) || row.querySelector('a[href*="/c/"]')) continue;
-        if (!row.querySelector("time")) continue;
-        const username = extractUsername(row);
-        const commentText = extractText(row);
-        if (!username || !commentText) continue;
-        saveRecord({
-          comment_id: "",
-          username,
-          comment_text: commentText,
-          timestamp: extractTimestamp(row),
-          like_count: extractLikes(row),
-          is_reply: Boolean(row.parentElement?.closest("li"))
-        });
-      }
-    }
-
-    scheduleSave();
+    if (!record.comment_text) return false;
+    const key = keyOf(record);
+    const existing = rows.get(key);
+    if (!existing) { rows.set(key, record); return true; }
+    for (const field of ["username", "timestamp", "like_count", "parent_comment_id"]) if (!existing[field] && record[field]) existing[field] = record[field];
+    if (record.comment_text.length > existing.comment_text.length) existing.comment_text = record.comment_text;
+    return false;
   }
 
   function findPostContainer() {
-    const postLink = [...document.querySelectorAll("a[href]")].find((anchor) => {
-      try {
-        const path = new URL(anchor.href, location.origin).pathname;
-        return path === `/p/${postId}/` || path === `/reel/${postId}/`;
-      } catch {
-        return false;
-      }
+    if (!post) return null;
+    const link = [...document.querySelectorAll("a[href]")].find((a) => {
+      try { const p = new URL(a.href, location.origin).pathname; return p.includes(`/${post.id}/`) && !PERMALINK_RE.test(p); } catch { return false; }
     });
-    if (postLink) return postLink.closest("article, [role='dialog']") || postLink.closest("main");
     const dialog = [...document.querySelectorAll("[role='dialog']")].find(visible);
-    return dialog || document.querySelector("main article");
+    return (link && (link.closest("article, [role='dialog']") || link.closest("main"))) || dialog || document.querySelector("main") || document.body;
   }
 
+  function collect() {
+    if (!running || !post) return;
+    const seenRows = [];
+    for (const anchor of document.querySelectorAll('a[href*="/c/"]')) {
+      const parsed = parsePermalink(anchor);
+      if (!parsed || !visible(anchor)) continue;
+      const row = findCommentRow(anchor, parsed.id);
+      if (!row) continue;
+      seenRows.push(row);
+      ownCtx = parsed.id;
+      const username = extractUsername(row);
+      saveRecord({
+        comment_id: parsed.id,
+        parent_comment_id: parsed.parent,
+        username,
+        comment_text: extractText(row, username),
+        timestamp: extractTimestamp(row),
+        like_count: extractLikes(row),
+        is_reply: parsed.isReply || isNestedReply(row),
+        collected_at: new Date().toISOString()
+      });
+    }
+
+    // Fallback for layouts that render comment rows without permalinks. The caption (links to the post itself) is skipped.
+    ownCtx = "";
+    const container = findPostContainer();
+    if (container) {
+      for (const item of container.querySelectorAll("li")) {
+        if (!visible(item) || item.querySelector('a[href*="/c/"]') || !item.querySelector("time")) continue;
+        if ([...item.querySelectorAll("a[href]")].some((a) => { try { const p = new URL(a.href, location.origin).pathname; return p.includes(`/${post.id}/`); } catch { return false; } })) continue;
+        const username = extractUsername(item);
+        const text = extractText(item, username);
+        if (!username || !text) continue;
+        seenRows.push(item);
+        saveRecord({
+          comment_id: "", parent_comment_id: "", username, comment_text: text, timestamp: extractTimestamp(item),
+          like_count: extractLikes(item), is_reply: isNestedReply(item), collected_at: new Date().toISOString()
+        });
+      }
+    }
+    liveRowEls = seenRows.filter((el) => el.isConnected);
+    scheduleSave();
+  }
+
+  // Throttle (not debounce): during continuous collection a debounce would never fire.
   function scheduleSave() {
-    clearTimeout(saveTimer);
-    saveTimer = setTimeout(saveState, 1200);
+    if (saveTimer) return;
+    saveTimer = setTimeout(() => { saveTimer = null; saveState(); }, 1000);
   }
 
   async function saveState() {
-    if (!storageKey) return;
+    if (!tabId || !post) return;
     try {
-      await chrome.storage.local.set({
-        [storageKey]: {
-          postUrl,
-          tabId,
-          status: window[INSTANCE_KEY].status || "Idle",
-          running,
-          rows: [...rows.values()],
-          updatedAt: new Date().toISOString()
-        }
-      });
+      await chrome.storage.local.set({ [storageKey()]: { postUrl: post.url, running, status, rows: [...rows.values()], updatedAt: new Date().toISOString() } });
     } catch (error) {
-      lastError = `Could not save collection progress: ${error.message}`;
+      lastError = `Could not save progress: ${error.message}`;
     }
   }
 
-  function findScrollContainer() {
-    const permalink = document.querySelector('a[href*="/c/"]');
-    let element = permalink ? findCommentRow(permalink) : findPostContainer();
-    while (element && element !== document.body) {
-      const style = getComputedStyle(element);
-      if (element.scrollHeight > element.clientHeight + 30 &&
-          ["auto", "scroll"].includes(style.overflowY)) return element;
-      element = element.parentElement;
+  // ---------- scrolling ----------
+  function scrollableAncestors(el) {
+    const out = [];
+    for (let n = el && el.parentElement; n && n !== document.body && n !== document.documentElement; n = n.parentElement) {
+      if (/(auto|scroll|overlay)/.test(getComputedStyle(n).overflowY) && n.scrollHeight > n.clientHeight + 8) out.push(n);
     }
-
-    const dialogs = [...document.querySelectorAll('[role="dialog"]')].filter(visible);
-    for (const dialog of dialogs) {
-      const candidates = [dialog, ...dialog.querySelectorAll("*")];
-      const scrollable = candidates.find((candidate) => {
-        const style = getComputedStyle(candidate);
-        return candidate.scrollHeight > candidate.clientHeight + 30 &&
-          ["auto", "scroll"].includes(style.overflowY);
-      });
-      if (scrollable) return scrollable;
-    }
-    return document.scrollingElement || document.documentElement;
+    return out;
   }
 
-  function expandMoreButtons(scrollContainer) {
-    const pattern = /^(?:load|view|see|show)\s+(?:(?:all|more|previous|\d[\d,.]*)\s+)*(?:comments|replies)(?:\s*\(?\d[\d,.]*\)?)?$/i;
-    const scope = scrollContainer === document.scrollingElement
-      ? (findPostContainer() || document)
-      : scrollContainer;
-    for (const button of scope.querySelectorAll("button, [role='button']")) {
-      if (!visible(button) || button.disabled || button.getAttribute("aria-disabled") === "true") continue;
-      const label = normalizeText(button.getAttribute("aria-label") || button.textContent);
-      if (pattern.test(label) && !clickedButtons.has(button)) {
-        clickedButtons.add(button);
+  function pickContainer() {
+    const last = liveRowEls.length ? liveRowEls[liveRowEls.length - 1] : null;
+    const candidates = scrollableAncestors(last);
+    for (const dialog of [...document.querySelectorAll('[role="dialog"]')].filter(visible)) {
+      for (const el of [dialog, ...dialog.querySelectorAll("*")]) {
+        if (/(auto|scroll)/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 30 && !candidates.includes(el)) candidates.push(el);
+      }
+    }
+    candidates.push(document.scrollingElement || document.documentElement);
+    return candidates[containerSkip % candidates.length];
+  }
+
+  function expandButtons(container) {
+    const page = document.scrollingElement || document.documentElement;
+    const scopes = new Set([container === page ? null : container, findPostContainer()].filter(Boolean));
+    for (const scope of scopes) {
+      for (const button of scope.querySelectorAll("button, [role='button']")) {
+        if (!visible(button) || button.disabled || button.getAttribute("aria-disabled") === "true") continue;
+        const label = clean(button.getAttribute("aria-label") || button.textContent);
+        if (!MORE_RE.test(label)) continue;
+        const info = clickInfo.get(button) || { clicks: 0, at: 0 };
+        if (info.clicks >= 6 || Date.now() - info.at < 2500) continue;
+        clickInfo.set(button, { clicks: info.clicks + 1, at: Date.now() });
         button.click();
       }
     }
   }
 
-  function randomDelay() {
-    return 700 + Math.floor(Math.random() * 650);
-  }
-
   function tick() {
     if (!running) return;
-    const currentMatch = location.pathname.match(/^\/(p|reel)\/([A-Za-z0-9_-]+)\/?$/);
-    if (!currentMatch || currentMatch[2] !== postId) {
+    const current = getPost();
+    if (!current || current.id !== post.id) {
       stopCollection("Stopped");
-      lastError = "The tab navigated away from the original post. Start again on the intended post.";
+      lastError = "This tab left the original post, so collection paused. Your comments are kept; click Export to save them.";
+      saveState();
       return;
     }
+    collect();
+    if (rows.size !== lastCount) { lastCount = rows.size; stallTicks = 0; containerSkip = 0; lastGrowthAt = Date.now(); } else stallTicks += 1;
 
-    collectFrom(document);
-    const scrollContainer = findScrollContainer();
-    expandMoreButtons(scrollContainer);
-    scrollContainer.scrollTop += Math.max(250, Math.floor(scrollContainer.clientHeight * 0.7));
-    timer = setTimeout(tick, randomDelay());
+    const container = pickContainer();
+    expandButtons(container);
+    const step = Math.max(250, Math.floor((container.clientHeight || window.innerHeight) * 0.7));
+    container.scrollTop += step;
+    if (stallTicks >= 3 && liveRowEls.length) liveRowEls[liveRowEls.length - 1].scrollIntoView({ block: "end" });
+    if (stallTicks >= 5 && stallTicks % 4 === 1) containerSkip += 1; // try another scroll container
+    if (stallTicks >= 8) window.scrollBy(0, step);
+    timer = setTimeout(tick, (stallTicks >= 4 ? 1200 : 700) + Math.floor(Math.random() * 650));
   }
 
   function startObserver() {
-    observer?.disconnect();
+    observer && observer.disconnect();
     observer = new MutationObserver(() => {
-      if (running) collectFrom(document);
+      if (!running || collectTimer) return;
+      collectTimer = setTimeout(() => { collectTimer = null; collect(); }, 300);
     });
-    observer.observe(document.documentElement, {
-      subtree: true,
-      childList: true,
-      characterData: true,
-      attributes: true,
-      attributeFilter: ["href", "aria-label", "datetime", "dir"]
-    });
+    observer.observe(document.documentElement, { subtree: true, childList: true });
   }
 
-  function stopCollection(statusText = "Stopped") {
+  function stopCollection(text) {
     running = false;
-    observer?.disconnect();
+    observer && observer.disconnect();
     observer = null;
-    clearTimeout(timer);
-    timer = null;
-    clearTimeout(saveTimer);
-    saveTimer = null;
-    window[INSTANCE_KEY].status = statusText;
+    clearTimeout(timer); timer = null;
+    clearTimeout(collectTimer); collectTimer = null;
+    clearTimeout(saveTimer); saveTimer = null;
+    status = text;
   }
 
-  async function initialize(message) {
-    tabId = message.tabId;
-    storageKey = `instagram-comment-collector:${postId}:tab-${tabId}`;
-    if (initialized) return state();
-
-    const saved = (await chrome.storage.local.get(storageKey))[storageKey];
-    if (saved?.postUrl === postUrl && Array.isArray(saved.rows)) {
-      rows = new Map();
-      for (const record of saved.rows) rows.set(makeKey(record), record);
-      window[INSTANCE_KEY].status = saved.status === "Exported" ? "Exported" : "Stopped";
-    } else {
-      window[INSTANCE_KEY].status = "Idle";
-    }
-    initialized = true;
-    return state();
+  function beginCollection(text) {
+    lastError = "";
+    running = true;
+    status = text;
+    lastCount = rows.size;
+    stallTicks = 0;
+    containerSkip = 0;
+    lastGrowthAt = Date.now();
+    startObserver();
+    collect();
+    tick();
   }
 
-  async function handleMessage(message) {
-    if (message.type === "INITIALIZE") return initialize(message);
-    if (!initialized) throw new Error("Collector is not initialized. Close and reopen the extension popup.");
+  // ---------- messaging / state ----------
+  function hint() {
+    if (!running) return "";
+    const idle = Math.round((Date.now() - lastGrowthAt) / 1000);
+    return idle >= 15 ? `No new comments for ${idle}s - you have probably reached the end. Click Stop to export.` : "";
+  }
+
+  function state() {
+    const current = getPost();
+    return {
+      count: rows.size, running, status, postId: post ? post.id : "", postUrl: post ? post.url : "",
+      onPost: Boolean(current), currentPostId: current ? current.id : "", error: lastError, hint: hint(),
+      jobKey: tabId && post ? jobKey() : ""
+    };
+  }
+
+  async function ensureTab() {
+    if (tabId !== null) return;
+    const response = await chrome.runtime.sendMessage({ type: "WHOAMI" });
+    tabId = response && response.tabId;
+    if (tabId === null || tabId === undefined) throw new Error("Could not identify this tab. Reload the Instagram page and try again.");
+  }
+
+  async function loadSaved() {
+    rows = new Map();
+    const saved = (await chrome.storage.local.get(storageKey()))[storageKey()];
+    if (saved && Array.isArray(saved.rows)) for (const record of saved.rows) rows.set(keyOf(record), record);
+    return saved;
+  }
+
+  async function doExport(translate) {
+    if (!rows.size) throw new Error("No comments collected yet.");
+    const response = await chrome.runtime.sendMessage({ type: "EXPORT_COMMENTS", postId: post.id, postUrl: post.url, rows: [...rows.values()], translate: translate !== false });
+    if (!response || !response.ok) throw new Error((response && response.error) || "The export could not be started.");
+    status = "Exporting";
+    await saveState();
+  }
+
+  async function handle(message) {
     if (message.type === "STATUS") return state();
+    await ensureTab();
 
     if (message.type === "START") {
       if (running) return state();
-      const currentMatch = location.pathname.match(/^\/(p|reel)\/([A-Za-z0-9_-]+)\/?$/);
-      if (!currentMatch || currentMatch[2] !== postId) {
-        throw new Error("This tab is no longer showing the post you opened the extension for.");
-      }
-      lastError = "";
-      running = true;
-      window[INSTANCE_KEY].status = "Collecting";
-      collectFrom(document);
-      startObserver();
-      tick();
+      const current = getPost();
+      if (!current) throw new Error("Open an Instagram post (/p/...) or reel (/reel/...) first.");
+      if (!post || post.id !== current.id) { post = current; await loadSaved(); }
+      beginCollection("Collecting");
       await saveState();
       return state();
     }
+
+    if (!post) throw new Error("Nothing has been collected yet. Click Start on a post first.");
 
     if (message.type === "STOP") {
-      if (!running && window[INSTANCE_KEY].status === "Exported") return state();
-      collectFrom(document);
-      stopCollection("Stopped");
+      if (status === "Exporting" && !running) return state();
+      if (running) { collect(); stopCollection("Stopped"); }
       await saveState();
-
-      const response = await chrome.runtime.sendMessage({
-        type: "DOWNLOAD_INSTAGRAM_CSV",
-        postId,
-        rows: [...rows.values()]
-      });
-      if (!response?.ok) {
-        lastError = response?.error || "The CSV download could not be started.";
-        await saveState();
-        throw new Error(lastError);
-      }
-
-      window[INSTANCE_KEY].status = "Exported";
-      await saveState();
+      await doExport(message.translate);
       return state();
     }
-
-    throw new Error("Unknown collector command.");
+    if (message.type === "EXPORT") {
+      if (running) throw new Error("Stop the collection first.");
+      await doExport(message.translate);
+      return state();
+    }
+    if (message.type === "RESET") {
+      if (running) throw new Error("Stop the collection first.");
+      rows = new Map(); lastCount = 0; status = "Idle"; lastError = "";
+      await chrome.storage.local.remove([storageKey(), jobKey()]);
+      return state();
+    }
+    throw new Error("Unknown command.");
   }
-
-  window[INSTANCE_KEY] = {
-    status: "Idle",
-    getState: state
-  };
 
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (message.target !== "instagram-comment-collector") return false;
-    handleMessage(message)
+    handle(message)
       .then((result) => sendResponse({ ok: true, state: result }))
       .catch((error) => sendResponse({ ok: false, error: error.message, state: state() }));
     return true;
   });
+
+  // Resume after a page reload: if this tab was collecting this post, carry on.
+  (async () => {
+    try {
+      const current = getPost();
+      if (!current) return;
+      await ensureTab();
+      post = current;
+      const saved = await loadSaved();
+      if (saved && saved.running) beginCollection("Collecting (resumed)");
+      else if (saved) status = saved.status === "Exporting" ? "Stopped" : saved.status || "Stopped";
+    } catch { /* the popup will initialise on demand */ }
+  })();
 })();
