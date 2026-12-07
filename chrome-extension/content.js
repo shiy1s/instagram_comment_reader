@@ -27,7 +27,7 @@
   let stallTicks = 0;
   let containerSkip = 0;
   let lastGrowthAt = Date.now();
-  let diag = { links: 0, unreadable: 0 };
+  let diag = { links: 0, noRow: 0, emptyText: 0, saved: 0, skipped: 0, errors: 0, firstError: "", noRowSample: null, emptySample: null };
   const clickInfo = new WeakMap();
 
   // ---------- page / post detection (re-evaluated every time: Instagram is a single-page app) ----------
@@ -95,7 +95,7 @@
 
   // Text-bearing nodes of a comment: dir="auto" blocks that are not header/time/buttons, not the username, not UI chrome.
   const isChromeText = (t) => NOISE_RE.test(t) || LIKE_RE.test(t) || MORE_RE.test(t);
-  const innerOf = (el) => (typeof el.innerText === "string" ? el.innerText : el.textContent);
+  const innerOf = (el) => (typeof el.innerText === "string" && el.innerText.trim() ? el.innerText : el.textContent);
 
   function textNodes(row, username) {
     const blocked = (el) => el.closest("a, button, time, [role='button']") || el.querySelector("time, button, [role='button']");
@@ -192,6 +192,16 @@
     return "";
   }
 
+  // Compact description of an element and its ancestors, for the "Copy diagnostics" report.
+  function describe(el, levels = 6) {
+    const chain = [];
+    for (let n = el, i = 0; n && i < levels; n = n.parentElement, i++) {
+      const role = n.getAttribute && n.getAttribute("role");
+      chain.push(`${n.tagName.toLowerCase()}${role ? `[role=${role}]` : ""}.${String(n.className || "").split(" ").slice(0, 2).join(".")} kids=${n.children.length}`);
+    }
+    return chain.join(" < ");
+  }
+
   // ---------- collection ----------
   const keyOf = (r) => (r.comment_id ? `id:${r.comment_id}` : `fb:${r.username.toLowerCase()}|${r.comment_text}|${r.timestamp}`);
 
@@ -217,26 +227,43 @@
   function collect() {
     if (!running || !post) return;
     const seenRows = [];
-    diag = { links: 0, unreadable: 0 };
+    diag = { links: 0, noRow: 0, emptyText: 0, saved: 0, skipped: 0, errors: 0, firstError: "", noRowSample: null, emptySample: null };
     for (const anchor of document.querySelectorAll('a[href*="/c/"]')) {
-      const parsed = parsePermalink(anchor);
-      if (!parsed || !visible(anchor)) continue;
-      diag.links += 1;
-      ownCtx = parsed.id;
-      const row = findCommentRow(anchor, parsed.id);
-      if (!row) { diag.unreadable += 1; continue; }
-      seenRows.push(row);
-      const username = extractUsername(row);
-      saveRecord({
-        comment_id: parsed.id,
-        parent_comment_id: parsed.parent,
-        username,
-        comment_text: extractText(row, username),
-        timestamp: extractTimestamp(row),
-        like_count: extractLikes(row),
-        is_reply: parsed.isReply || isNestedReply(row),
-        collected_at: new Date().toISOString()
-      });
+      try {
+        const parsed = parsePermalink(anchor);
+        if (!parsed || !visible(anchor)) continue;
+        diag.links += 1;
+        seenRows.push(anchor);
+        const known = rows.get(`id:${parsed.id}`);
+        if (known && known.username && known.timestamp) { diag.skipped += 1; continue; } // already read: keep passes cheap
+        ownCtx = parsed.id;
+        const row = findCommentRow(anchor, parsed.id);
+        if (!row) {
+          diag.noRow += 1;
+          if (!diag.noRowSample) diag.noRowSample = { chain: describe(anchor), html: (anchor.parentElement.parentElement || anchor).outerHTML.slice(0, 2500) };
+          continue;
+        }
+        const username = extractUsername(row);
+        const text = extractText(row, username);
+        if (!text) {
+          diag.emptyText += 1;
+          if (!diag.emptySample) diag.emptySample = { chain: describe(row, 3), html: row.outerHTML.slice(0, 3500) };
+          continue;
+        }
+        if (saveRecord({
+          comment_id: parsed.id,
+          parent_comment_id: parsed.parent,
+          username,
+          comment_text: text,
+          timestamp: extractTimestamp(row),
+          like_count: extractLikes(row),
+          is_reply: parsed.isReply || isNestedReply(row),
+          collected_at: new Date().toISOString()
+        })) diag.saved += 1;
+      } catch (error) {
+        diag.errors += 1;
+        if (!diag.firstError) diag.firstError = String(error && error.stack || error).slice(0, 600);
+      }
     }
 
     // Fallback for layouts that render comment rows without permalinks. The caption (links to the post itself) is skipped.
@@ -257,6 +284,7 @@
       }
     }
     liveRowEls = seenRows.filter((el) => el.isConnected);
+    ownCtx = "";
     scheduleSave();
   }
 
@@ -374,9 +402,9 @@
     const idle = Math.round((Date.now() - lastGrowthAt) / 1000);
     if (rows.size === 0 && idle >= 10) {
       if (diag.links === 0) return "No comments found yet. Make sure the comments are visible (on a Reel, open the comments panel).";
-      return `Found ${diag.links} comment links but could not read their text (${diag.unreadable} unreadable). Instagram's layout may have changed.`;
+      return `Found ${diag.links} comment links but saved none (no row: ${diag.noRow}, empty text: ${diag.emptyText}, errors: ${diag.errors}). Click "Copy diagnostics" and send it to the developer.`;
     }
-    return idle >= 15 ? `No new comments for ${idle}s - you have probably reached the end. Click Stop to export.` : "";
+    return idle >= 15 ? `No new comments for ${idle}s - you have probably reached the end. Click Stop, then Export CSV.` : "";
   }
 
   function state() {
@@ -385,6 +413,14 @@
       count: rows.size, running, status, postId: post ? post.id : "", postUrl: post ? post.url : "",
       onPost: Boolean(current), currentPostId: current ? current.id : "", error: lastError, hint: hint(),
       jobKey: tabId && post ? jobKey() : ""
+    };
+  }
+
+  function diagnostics() {
+    return {
+      version: "3.1.0", path: location.pathname, running, savedRows: rows.size, tabId,
+      page: { commentLinks: document.querySelectorAll('a[href*="/c/"]').length, time: document.querySelectorAll("time[datetime]").length, li: document.querySelectorAll("li").length, dirAuto: document.querySelectorAll('[dir="auto"]').length, dialogs: document.querySelectorAll("[role=dialog]").length },
+      lastPass: diag
     };
   }
 
@@ -412,6 +448,7 @@
 
   async function handle(message) {
     if (message.type === "STATUS") return state();
+    if (message.type === "DIAG") return diagnostics();
     await ensureTab();
 
     if (message.type === "START") {
@@ -427,10 +464,8 @@
     if (!post) throw new Error("Nothing has been collected yet. Click Start on a post first.");
 
     if (message.type === "STOP") {
-      if (status === "Exporting" && !running) return state();
       if (running) { collect(); stopCollection("Stopped"); }
       await saveState();
-      await doExport(message.translate);
       return state();
     }
     if (message.type === "EXPORT") {

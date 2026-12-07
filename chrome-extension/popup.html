@@ -28,6 +28,8 @@
     details input { width: 100%; box-sizing: border-box; margin-top: 6px; padding: 6px 8px; border: 1px solid #c4c7c5; border-radius: 6px; font: inherit; }
     #error { min-height: 16px; margin: 8px 0 0; color: #b3261e; font-size: 12px; }
     .note { margin: 10px 0 0; color: #6b7280; font-size: 11px; }
+    #export { color: #fff; background: #188038; }
+    #export:disabled { background: #188038; }
   </style>
 </head>
 <body>
@@ -44,10 +46,10 @@
     <progress id="progress" max="100" value="0"></progress>
     <div class="buttons">
       <button id="start" disabled>Start</button>
-      <button id="stop" disabled>Stop &amp; export</button>
+      <button id="stop" disabled>Stop</button>
     </div>
     <div class="buttons secondary">
-      <button id="export" disabled>Export again</button>
+      <button id="export" disabled>Export CSV</button>
       <button id="reset" disabled>Clear</button>
     </div>
     <label class="row"><input type="checkbox" id="translate" checked> Translate to English (Google Translate)</label>
@@ -57,7 +59,8 @@
       <p class="muted">Without a key the free Google endpoint is used. It is unofficial and may throttle large exports.</p>
     </details>
     <p id="error" role="alert"></p>
-    <p class="note">Collection keeps running after this popup closes. Keep the Instagram tab open. Stop exports the CSV to Downloads.</p>
+    <p class="note">Collection keeps running after this popup closes. Keep the Instagram tab open. Press Stop when you have enough comments, then Export CSV to translate and save the file to Downloads.</p>
+    <p class="note"><a href="#" id="diag">Copy diagnostics</a> (for troubleshooting)</p>
   </main>
   <script src="popup.js"></script>
 </body>

@@ -89,6 +89,19 @@ function bind(id, type) {
 }
 bind("start", "START"); bind("stop", "STOP"); bind("export", "EXPORT"); bind("reset", "RESET");
 
+$("diag").addEventListener("click", async (event) => {
+  event.preventDefault();
+  try {
+    const response = await chrome.tabs.sendMessage(tabId, { target: "instagram-comment-collector", type: "DIAG" });
+    const text = JSON.stringify(response && response.state, null, 2);
+    await navigator.clipboard.writeText(text);
+    showError("");
+    $("detail").textContent = "Diagnostics copied to the clipboard. Paste them into the chat.";
+  } catch (error) {
+    showError("Could not copy diagnostics: " + error.message);
+  }
+});
+
 async function saveSettings() {
   await chrome.storage.local.set({ settings: { translate: $("translate").checked, apiKey: $("apikey").value.trim() } });
 }
