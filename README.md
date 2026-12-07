@@ -1,70 +1,18 @@
-# Instagram Comment Collector
+# Instagram Comment Collector (Chrome extension, Manifest V3)
 
-A browser-only Chrome extension (Manifest V3) that collects comments from the Instagram post or reel currently open in the active tab and exports them to CSV.
-
-## Files
-
-```
-chrome-extension/
-├── manifest.json
-├── popup.html
-├── popup.js
-├── content.js
-└── background.js
-```
-
-No Python runtime or external service is required.
+Open an Instagram post or Reel, click **Start**, and the extension collects every comment (and replies) while it
+scrolls for you. Click **Stop & export** and you get an **NLP-ready CSV** in your Downloads folder, with every
+comment translated to English by Google Translate. Everything runs in the browser: no Python, no backend.
 
 ## Install
+1. `chrome://extensions` -> enable **Developer mode** -> **Load unpacked** -> select the `chrome-extension/` folder.
+2. Open a post (`instagram.com/p/...`) or reel (`/reel/...`) while signed in, click the extension icon, press **Start**.
+3. Press **Stop & export** when you are done. Collection never stops by itself.
 
-1. Download or clone this repository.
-2. Open `chrome://extensions` in Chrome.
-3. Enable **Developer mode**.
-4. Select **Load unpacked**.
-5. Choose the `chrome-extension` folder.
-6. Open an Instagram post (`instagram.com/p/...`) or reel (`instagram.com/reel/...`).
-7. Click the extension icon and press **Start**.
-8. Press **Stop** when finished. The CSV is sent to Chrome Downloads automatically.
+If the Instagram tab was already open when you installed or reloaded the extension, reload the tab once.
 
-The collector keeps running in the Instagram tab if the popup is closed. Keep that tab open until you press Stop.
+## CSV columns (UTF-8 with BOM)
+`comment_id, parent_comment_id, post_id, username, is_reply, timestamp, like_count, original_comment,
+detected_language, translation_status, text_en, clean_text, emojis, word_count`
 
-## CSV
-
-The exported file is named:
-
-`instagram_comments_<post_id>_<date>.csv`
-
-Columns:
-
-- `username`
-- `comment_text`
-- `timestamp`
-- `like_count`
-- `is_reply`
-
-The CSV includes a UTF-8 BOM and quotes every cell, escaping embedded quotes, commas, and line breaks.
-
-## How collection works
-
-- A content script runs only on the current post/reel URL.
-- A `MutationObserver` detects dynamically inserted or updated comment DOM.
-- The collector scrolls the nearest scrollable comment container and clicks recognized **Load more comments**, **View replies**, and similar controls.
-- A Set-like Map deduplicates by comment ID. If no ID is exposed, the fallback key is username + comment text + timestamp.
-- The content script saves progress in `chrome.storage.local`; the popup reads the current count and status.
-- The Manifest V3 service worker creates the CSV and starts the download with `chrome.downloads`.
-
-## Selector maintenance
-
-Instagram's DOM is not a public, stable API. If the collector stops recognizing rows after an Instagram UI change, inspect a comment in Chrome DevTools and update the semantic/structural selectors in `content.js`:
-
-- `commentIdFromAnchor()`: recognizes comment permalink URLs.
-- `findCommentRow()`: finds the DOM element representing one comment.
-- `extractText()`, `extractUsername()`, `extractTimestamp()`, and `extractLikes()`: read fields from that row.
-- `findScrollContainer()`: identifies the scrollable comments panel.
-- `expandMoreButtons()`: recognizes buttons that reveal additional comments or replies.
-
-Prefer permalink URLs, `time[datetime]`, `dir="auto"`, accessible labels, and semantic elements. Avoid relying on generated CSS class names.
-
-## Limitations
-
-This is a DOM-based collector. It can only capture comments Instagram actually renders in the open page and exposes to the signed-in user. Private/unavailable comments, hidden comments, or comments that Instagram does not load may not be collected. Instagram may change its interface at any time. Use it responsibly and respect Instagram's terms, rate limits, and other users' privacy.
+Load with `pandas.read_csv(path, encoding="utf-8-sig")`.
