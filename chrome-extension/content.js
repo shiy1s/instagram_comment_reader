@@ -27,6 +27,7 @@
   let stallTicks = 0;
   let containerSkip = 0;
   let lastGrowthAt = Date.now();
+  let diag = { links: 0, unreadable: 0 };
   const clickInfo = new WeakMap();
 
   // ---------- page / post detection (re-evaluated every time: Instagram is a single-page app) ----------
@@ -92,14 +93,29 @@
     return other;
   }
 
-  // The element that holds exactly one comment (its header, text, time, likes).
+  // Text-bearing nodes of a comment: dir="auto" blocks that are not header/time/buttons, not the username, not UI chrome.
+  const isChromeText = (t) => NOISE_RE.test(t) || LIKE_RE.test(t) || MORE_RE.test(t);
+  const innerOf = (el) => (typeof el.innerText === "string" ? el.innerText : el.textContent);
+
+  function textNodes(row, username) {
+    const blocked = (el) => el.closest("a, button, time, [role='button']") || el.querySelector("time, button, [role='button']");
+    let nodes = [...row.querySelectorAll('[dir="auto"]')].filter((el) => visible(el) && isOwn(row, el) && !blocked(el));
+    nodes = nodes.filter((el) => !nodes.some((other) => other !== el && other.contains(el)));
+    return nodes.filter((el) => {
+      const t = clean(innerOf(el));
+      return t && !(username && t.toLowerCase() === username.toLowerCase()) && !isChromeText(t);
+    });
+  }
+
+  // The element that holds exactly one comment: the smallest ancestor of its permalink that also contains its text.
+  // (Real Instagram has no <li>: the header with username/time and the text are sibling <div>s.)
   function findCommentRow(anchor, ownId) {
     const item = anchor.closest("li");
     if (item) return item;
     for (let cur = anchor.parentElement; cur && cur !== document.body; cur = cur.parentElement) {
       if (hasForeignPermalink(cur, ownId)) break;
-      const hasUser = [...cur.querySelectorAll("a[href]")].some((a) => a !== anchor && !parsePermalink(a) && usernameFromAnchor(a));
-      if (hasUser && cur.querySelector('[dir="auto"]')) return cur;
+      const user = extractUsername(cur);
+      if (user && textNodes(cur, user).length) return cur;
     }
     return null;
   }
@@ -130,14 +146,11 @@
   }
 
   function extractText(row, username) {
-    const blocked = (el) => el.closest("a, button, time, [role='button']") || el.querySelector("button, time, [role='button']");
-    let nodes = [...row.querySelectorAll('[dir="auto"]')].filter((el) => visible(el) && isOwn(row, el) && !blocked(el));
-    nodes = nodes.filter((el) => !nodes.some((other) => other !== el && other.contains(el)));
-    let text = clean(nodes.map((el) => (typeof el.innerText === "string" ? el.innerText : el.textContent)).join(" "));
-
+    let text = clean(textNodes(row, username).map(innerOf).join(" "));
     if (!text) { // layout without dir="auto": fall back to leaf spans, minus UI chrome
+      const blocked = (el) => el.closest("a, button, time, [role='button']") || el.querySelector("time, button, [role='button']");
       const leaves = [...row.querySelectorAll("span")].filter((el) => !el.querySelector("span") && visible(el) && isOwn(row, el) && !blocked(el));
-      text = clean(leaves.map((el) => clean(el.textContent)).filter((t) => t && !NOISE_RE.test(t) && t.toLowerCase() !== (username || "").toLowerCase()).join(" "));
+      text = clean(leaves.map((el) => clean(el.textContent)).filter((t) => t && !isChromeText(t) && t.toLowerCase() !== (username || "").toLowerCase()).join(" "));
     }
     if (username && text.toLowerCase().startsWith(username.toLowerCase() + " ")) text = text.slice(username.length + 1).trim();
     return text;
@@ -156,13 +169,25 @@
     return digits.replace(/[.,]/g, "");
   }
 
-  function extractLikes(row) {
-    for (const el of row.querySelectorAll("button, [role='button'], span, div")) {
-      if (!isOwn(row, el)) continue;
-      const label = clean(el.getAttribute("aria-label") || (el.children.length <= 1 ? el.textContent : ""));
+  function likesIn(scope) {
+    for (const el of scope.querySelectorAll("button, [role='button'], span, div")) {
+      if (!isOwn(scope, el)) continue;
+      const label = clean(el.getAttribute("aria-label") || el.textContent);
       if (!label || label.length > 30) continue;
       const match = label.match(LIKE_RE);
       if (match) return parseCount(match[1], match[2]);
+    }
+    return "";
+  }
+
+  function extractLikes(row) {
+    let scope = row;
+    for (let i = 0; i < 3 && scope && scope !== document.body; i++) {
+      const value = likesIn(scope);
+      if (value !== "") return value;
+      const up = scope.parentElement;
+      if (!up || up === document.body || (ownCtx && hasForeignPermalink(up, ownCtx))) break;
+      scope = up;
     }
     return "";
   }
@@ -192,13 +217,15 @@
   function collect() {
     if (!running || !post) return;
     const seenRows = [];
+    diag = { links: 0, unreadable: 0 };
     for (const anchor of document.querySelectorAll('a[href*="/c/"]')) {
       const parsed = parsePermalink(anchor);
       if (!parsed || !visible(anchor)) continue;
-      const row = findCommentRow(anchor, parsed.id);
-      if (!row) continue;
-      seenRows.push(row);
+      diag.links += 1;
       ownCtx = parsed.id;
+      const row = findCommentRow(anchor, parsed.id);
+      if (!row) { diag.unreadable += 1; continue; }
+      seenRows.push(row);
       const username = extractUsername(row);
       saveRecord({
         comment_id: parsed.id,
@@ -273,14 +300,16 @@
     const page = document.scrollingElement || document.documentElement;
     const scopes = new Set([container === page ? null : container, findPostContainer()].filter(Boolean));
     for (const scope of scopes) {
-      for (const button of scope.querySelectorAll("button, [role='button']")) {
-        if (!visible(button) || button.disabled || button.getAttribute("aria-disabled") === "true") continue;
-        const label = clean(button.getAttribute("aria-label") || button.textContent);
-        if (!MORE_RE.test(label)) continue;
-        const info = clickInfo.get(button) || { clicks: 0, at: 0 };
+      for (const node of scope.querySelectorAll("button, [role='button'], [tabindex='0'], span")) {
+        if (node.children.length > 2 || !visible(node)) continue;
+        const label = clean(node.getAttribute("aria-label") || node.textContent);
+        if (!label || label.length > 40 || !MORE_RE.test(label)) continue;
+        const target = node.closest("button, [role='button'], [tabindex='0']") || node;
+        if (target.disabled || target.getAttribute("aria-disabled") === "true") continue;
+        const info = clickInfo.get(target) || { clicks: 0, at: 0 };
         if (info.clicks >= 6 || Date.now() - info.at < 2500) continue;
-        clickInfo.set(button, { clicks: info.clicks + 1, at: Date.now() });
-        button.click();
+        clickInfo.set(target, { clicks: info.clicks + 1, at: Date.now() });
+        target.click();
       }
     }
   }
@@ -343,6 +372,10 @@
   function hint() {
     if (!running) return "";
     const idle = Math.round((Date.now() - lastGrowthAt) / 1000);
+    if (rows.size === 0 && idle >= 10) {
+      if (diag.links === 0) return "No comments found yet. Make sure the comments are visible (on a Reel, open the comments panel).";
+      return `Found ${diag.links} comment links but could not read their text (${diag.unreadable} unreadable). Instagram's layout may have changed.`;
+    }
     return idle >= 15 ? `No new comments for ${idle}s - you have probably reached the end. Click Stop to export.` : "";
   }
 
