@@ -1,12 +1,23 @@
 {
   "manifest_version": 3,
   "name": "Instagram Comment Collector",
-  "version": "2.0.0",
-  "description": "Collect comments from the Instagram post or reel open in the active tab and export them to CSV.",
-  "permissions": ["activeTab", "scripting", "storage", "unlimitedStorage", "downloads"],
+  "version": "3.0.0",
+  "description": "Collect comments from the Instagram post or reel open in the active tab, translate them to English, and export an NLP-ready CSV.",
+  "permissions": ["activeTab", "scripting", "storage", "unlimitedStorage", "downloads", "offscreen"],
+  "host_permissions": [
+    "https://translate.googleapis.com/*",
+    "https://translation.googleapis.com/*"
+  ],
   "background": {
     "service_worker": "background.js"
   },
+  "content_scripts": [
+    {
+      "matches": ["https://www.instagram.com/*", "https://instagram.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
   "action": {
     "default_title": "Instagram Comment Collector",
     "default_popup": "popup.html"
