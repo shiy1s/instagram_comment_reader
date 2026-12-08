@@ -97,9 +97,15 @@
   const isChromeText = (t) => NOISE_RE.test(t) || LIKE_RE.test(t) || MORE_RE.test(t);
   const innerOf = (el) => (typeof el.innerText === "string" && el.innerText.trim() ? el.innerText : el.textContent);
 
+  // Is el (or something inside it) a link/button/time INSIDE the comment row? Ancestors above the row do not count:
+  // on real Instagram the whole comment list can sit inside a <div role="button"> wrapper.
+  function interactiveInside(el, row) {
+    for (let n = el; n && n !== row; n = n.parentElement) if (n.matches("a, button, time, [role='button']")) return true;
+    return Boolean(el.querySelector("time, button, [role='button']"));
+  }
+
   function textNodes(row, username) {
-    const blocked = (el) => el.closest("a, button, time, [role='button']") || el.querySelector("time, button, [role='button']");
-    let nodes = [...row.querySelectorAll('[dir="auto"]')].filter((el) => visible(el) && isOwn(row, el) && !blocked(el));
+    let nodes = [...row.querySelectorAll('[dir="auto"]')].filter((el) => visible(el) && isOwn(row, el) && !interactiveInside(el, row));
     nodes = nodes.filter((el) => !nodes.some((other) => other !== el && other.contains(el)));
     return nodes.filter((el) => {
       const t = clean(innerOf(el));
@@ -148,8 +154,7 @@
   function extractText(row, username) {
     let text = clean(textNodes(row, username).map(innerOf).join(" "));
     if (!text) { // layout without dir="auto": fall back to leaf spans, minus UI chrome
-      const blocked = (el) => el.closest("a, button, time, [role='button']") || el.querySelector("time, button, [role='button']");
-      const leaves = [...row.querySelectorAll("span")].filter((el) => !el.querySelector("span") && visible(el) && isOwn(row, el) && !blocked(el));
+      const leaves = [...row.querySelectorAll("span")].filter((el) => !el.querySelector("span") && visible(el) && isOwn(row, el) && !interactiveInside(el, row));
       text = clean(leaves.map((el) => clean(el.textContent)).filter((t) => t && !isChromeText(t) && t.toLowerCase() !== (username || "").toLowerCase()).join(" "));
     }
     if (username && text.toLowerCase().startsWith(username.toLowerCase() + " ")) text = text.slice(username.length + 1).trim();
@@ -332,7 +337,8 @@
         if (node.children.length > 2 || !visible(node)) continue;
         const label = clean(node.getAttribute("aria-label") || node.textContent);
         if (!label || label.length > 40 || !MORE_RE.test(label)) continue;
-        const target = node.closest("button, [role='button'], [tabindex='0']") || node;
+        const near = node.closest("button, [role='button'], [tabindex='0']");
+        const target = near && clean(near.textContent).length <= 60 ? near : node;
         if (target.disabled || target.getAttribute("aria-disabled") === "true") continue;
         const info = clickInfo.get(target) || { clicks: 0, at: 0 };
         if (info.clicks >= 6 || Date.now() - info.at < 2500) continue;
