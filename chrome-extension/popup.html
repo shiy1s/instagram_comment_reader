@@ -9,13 +9,13 @@
     body { width: 340px; margin: 0; color: #202124; background: #fff; }
     main { padding: 18px 20px 16px; }
     h1 { margin: 0 0 6px; font-size: 18px; }
-    .version { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: #e8f0fe; color: #1a56c4; font-size: 11px; font-weight: 600; vertical-align: middle; }
+    .version { margin-left: 6px; color: #9aa0a6; font-size: 11px; font-weight: 400; vertical-align: middle; }
     .muted { color: #5f6368; font-size: 12px; margin: 0; }
     #post { overflow-wrap: anywhere; font-size: 11px; color: #5f6368; margin: 6px 0 0; }
     .counter { margin: 14px 0 8px; padding: 14px 16px; border-radius: 12px; background: #f3f4f6; }
     #count { display: block; font-size: 34px; line-height: 1.15; font-weight: 700; }
     #status { margin: 8px 0 4px; font-weight: 600; }
-    #detail { min-height: 16px; margin: 0 0 8px; font-size: 12px; color: #5f6368; }
+    #detail { margin: 0 0 8px; font-size: 12px; color: #5f6368; }
     progress { width: 100%; height: 8px; margin-bottom: 10px; display: none; }
     .buttons { display: flex; gap: 8px; }
     button { flex: 1; padding: 9px 10px; border: 0; border-radius: 8px; font: inherit; font-weight: 650; cursor: pointer; }
@@ -42,8 +42,8 @@
       <span id="count">0</span>
       <span class="muted">unique comments collected</span>
     </section>
-    <p id="status" role="status" aria-live="polite">Idle</p>
-    <p id="detail"></p>
+    <p id="status" role="status" aria-live="polite" hidden></p>
+    <p id="detail" hidden></p>
     <progress id="progress" max="100" value="0"></progress>
     <div class="buttons">
       <button id="start" disabled>Start</button>
@@ -61,7 +61,6 @@
     </details>
     <p id="error" role="alert"></p>
     <p class="note">Collection keeps running after this popup closes. Keep the Instagram tab open. Press Stop when you have enough comments, then Export CSV to translate and save the file to Downloads.</p>
-    <p class="note"><a href="#" id="diag">Copy diagnostics</a> (for troubleshooting)</p>
   </main>
   <script src="popup.js"></script>
 </body>

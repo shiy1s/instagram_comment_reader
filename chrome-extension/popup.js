@@ -56,8 +56,11 @@ function render() {
     const info = jobText(lastJob);
     text = info.text || text; detail = info.detail || ""; progress = info.progress;
   }
-  $("status").textContent = text;
+  const shown = text === "Idle" ? "" : text;
+  $("status").textContent = shown;
+  $("status").hidden = !shown;
   $("detail").textContent = detail;
+  $("detail").hidden = !detail;
   $("progress").style.display = progress === null || progress === undefined ? "none" : "block";
   if (progress !== null && progress !== undefined) $("progress").value = progress;
 
@@ -90,19 +93,6 @@ function bind(id, type) {
 }
 bind("start", "START"); bind("stop", "STOP"); bind("export", "EXPORT"); bind("reset", "RESET");
 
-$("diag").addEventListener("click", async (event) => {
-  event.preventDefault();
-  try {
-    const response = await chrome.tabs.sendMessage(tabId, { target: "instagram-comment-collector", type: "DIAG" });
-    const text = JSON.stringify({ popupVersion: manifestInfo.version || "?", ...(response && response.state) }, null, 2);
-    await navigator.clipboard.writeText(text);
-    showError("");
-    $("detail").textContent = "Diagnostics copied to the clipboard. Paste them into the chat.";
-  } catch (error) {
-    showError("Could not copy diagnostics: " + error.message);
-  }
-});
-
 async function saveSettings() {
   await chrome.storage.local.set({ settings: { translate: $("translate").checked, apiKey: $("apikey").value.trim() } });
 }
@@ -110,7 +100,7 @@ $("translate").addEventListener("change", saveSettings);
 $("apikey").addEventListener("change", saveSettings);
 
 (async function init() {
-  $("version").textContent = "v" + (manifestInfo.version_name || manifestInfo.version || "?");
+  $("version").textContent = "v" + (manifestInfo.version || "?");
   const settings = (await chrome.storage.local.get("settings")).settings || {};
   $("translate").checked = settings.translate !== false;
   $("apikey").value = settings.apiKey || "";
