@@ -424,7 +424,7 @@
 
   function diagnostics() {
     return {
-      version: "3.1.0", path: location.pathname, running, savedRows: rows.size, tabId,
+      version: (() => { try { return chrome.runtime.getManifest().version; } catch { return "unknown"; } })(), path: location.pathname, running, savedRows: rows.size, tabId,
       page: { commentLinks: document.querySelectorAll('a[href*="/c/"]').length, time: document.querySelectorAll("time[datetime]").length, li: document.querySelectorAll("li").length, dirAuto: document.querySelectorAll('[dir="auto"]').length, dialogs: document.querySelectorAll("[role=dialog]").length },
       lastPass: diag
     };
