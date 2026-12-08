@@ -1,4 +1,5 @@
 const $ = (id) => document.getElementById(id);
+const manifestInfo = (() => { try { return chrome.runtime.getManifest(); } catch { return {}; } })();
 let tabId = null;
 let pollHandle = null;
 let lastState = { count: 0, running: false, status: "Idle", onPost: false };
@@ -93,7 +94,7 @@ $("diag").addEventListener("click", async (event) => {
   event.preventDefault();
   try {
     const response = await chrome.tabs.sendMessage(tabId, { target: "instagram-comment-collector", type: "DIAG" });
-    const text = JSON.stringify(response && response.state, null, 2);
+    const text = JSON.stringify({ popupVersion: manifestInfo.version || "?", ...(response && response.state) }, null, 2);
     await navigator.clipboard.writeText(text);
     showError("");
     $("detail").textContent = "Diagnostics copied to the clipboard. Paste them into the chat.";
@@ -109,6 +110,7 @@ $("translate").addEventListener("change", saveSettings);
 $("apikey").addEventListener("change", saveSettings);
 
 (async function init() {
+  $("version").textContent = "v" + (manifestInfo.version_name || manifestInfo.version || "?");
   const settings = (await chrome.storage.local.get("settings")).settings || {};
   $("translate").checked = settings.translate !== false;
   $("apikey").value = settings.apiKey || "";

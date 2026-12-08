@@ -9,6 +9,7 @@
     body { width: 340px; margin: 0; color: #202124; background: #fff; }
     main { padding: 18px 20px 16px; }
     h1 { margin: 0 0 6px; font-size: 18px; }
+    .version { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; background: #e8f0fe; color: #1a56c4; font-size: 11px; font-weight: 600; vertical-align: middle; }
     .muted { color: #5f6368; font-size: 12px; margin: 0; }
     #post { overflow-wrap: anywhere; font-size: 11px; color: #5f6368; margin: 6px 0 0; }
     .counter { margin: 14px 0 8px; padding: 14px 16px; border-radius: 12px; background: #f3f4f6; }
@@ -34,7 +35,7 @@
 </head>
 <body>
   <main>
-    <h1>Instagram Comment Collector</h1>
+    <h1>Instagram Comment Collector <span id="version" class="version"></span></h1>
     <p class="muted">Collects comments from the post or reel open in this tab.</p>
     <p id="post">Checking current tab…</p>
     <section class="counter" aria-live="polite">
