@@ -1,21 +1,23 @@
 # Instagram Comment Collector (Chrome extension, Manifest V3)
 
 Open an Instagram post or Reel, click **Start**, and the extension collects every comment (and replies) while it
-scrolls for you. Click **Stop & export** and you get an **NLP-ready CSV** in your Downloads folder, with every
+scrolls for you. Click **Stop**, then **Export CSV**, and you get an **NLP-ready CSV** in your Downloads folder, with every
 comment translated to English by Google Translate. Everything runs in the browser: no Python, no backend.
 
 ## Install
 1. `chrome://extensions` -> enable **Developer mode** -> **Load unpacked** -> select the `chrome-extension/` folder.
 2. Open a post (`instagram.com/p/...`) or reel (`/reel/...`) while signed in, click the extension icon, press **Start**.
-3. Press **Stop & export** when you are done. Collection never stops by itself.
+3. Press **Stop** when you have enough, then **Export CSV**. Collection never stops by itself.
 
 If the Instagram tab was already open when you installed or reloaded the extension, reload the tab once.
 
 ## What you get
+- **Include replies** checkbox (on by default). Untick it before **Start** and reply threads are never opened or collected; it also filters the export.
+- **Floating panel**: click **Float ↗** in the popup to get the same controls as a draggable panel on the Instagram page (drag by the title bar, minimize, close; position is remembered).
 - Live counter of unique comments; duplicates (re-rendered rows) are never counted twice.
 - Auto-scroll, plus automatic clicks on "Load more comments" / "View replies".
 - Survives closing the popup and reloading the page (progress is stored; collection resumes in the same tab).
-- **Clear** wipes the saved comments for that post; **Export again** re-exports without collecting.
+- **Clear** wipes the saved comments for that post; **Export CSV** can be pressed again later to re-export without collecting.
 
 ## Translation
 - Default: free `translate.googleapis.com` endpoint (unofficial; may throttle very large exports).
@@ -44,6 +46,7 @@ Rows without any text (e.g. GIF-only) are dropped. Load with `pandas.read_csv(pa
 ```
 chrome-extension/
   manifest.json      content.js   popup.html / popup.js
+  ui.js              the UI shared by the popup and the floating panel
   background.js      orchestrates export jobs + download
   offscreen.html/js  translates + builds the CSV Blob (MV3 service workers can be killed; this page can not)
   lib/shared.js      CSV, text cleaning, token protection (pure functions)
@@ -51,8 +54,7 @@ chrome-extension/
 ```
 
 ## Known limits
-The collector was tested against a mock Instagram page, not the live site. Verify once in a signed-in Chrome with a
-real post and compare the CSV to what is on screen. If Instagram changes its markup and collection returns 0, the
-selectors to adjust are in `content.js` (`PERMALINK_RE`, `findCommentRow`, `extractText`).
+The collector was developed against two live-page DOM dumps and mock pages. If Instagram changes its markup and
+collection returns 0, the selectors to adjust are in `content.js` (`PERMALINK_RE`, `findCommentRow`, `extractText`).
 
 Instagram's terms restrict automated collection. Use this for your own research and handle personal data responsibly.

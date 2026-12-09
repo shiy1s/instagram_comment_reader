@@ -27,6 +27,7 @@
   let stallTicks = 0;
   let containerSkip = 0;
   let lastGrowthAt = Date.now();
+  let includeReplies = true;
   let diag = { links: 0, noRow: 0, emptyText: 0, saved: 0, skipped: 0, errors: 0, firstError: "", noRowSample: null, emptySample: null };
   const clickInfo = new WeakMap();
 
@@ -237,6 +238,7 @@
       try {
         const parsed = parsePermalink(anchor);
         if (!parsed || !visible(anchor)) continue;
+        if (!includeReplies && parsed.isReply) continue;
         diag.links += 1;
         seenRows.push(anchor);
         const known = rows.get(`id:${parsed.id}`);
@@ -248,6 +250,7 @@
           if (!diag.noRowSample) diag.noRowSample = { chain: describe(anchor), html: (anchor.parentElement.parentElement || anchor).outerHTML.slice(0, 2500) };
           continue;
         }
+        if (!includeReplies && isNestedReply(row)) continue;
         const username = extractUsername(row);
         const text = extractText(row, username);
         if (!text) {
@@ -278,6 +281,7 @@
       for (const item of container.querySelectorAll("li")) {
         if (!visible(item) || item.querySelector('a[href*="/c/"]') || !item.querySelector("time")) continue;
         if ([...item.querySelectorAll("a[href]")].some((a) => { try { const p = new URL(a.href, location.origin).pathname; return p.includes(`/${post.id}/`); } catch { return false; } })) continue;
+        if (!includeReplies && isNestedReply(item)) continue;
         const username = extractUsername(item);
         const text = extractText(item, username);
         if (!username || !text) continue;
@@ -302,7 +306,7 @@
   async function saveState() {
     if (!tabId || !post) return;
     try {
-      await chrome.storage.local.set({ [storageKey()]: { postUrl: post.url, running, status, rows: [...rows.values()], updatedAt: new Date().toISOString() } });
+      await chrome.storage.local.set({ [storageKey()]: { postUrl: post.url, running, includeReplies, status, rows: [...rows.values()], updatedAt: new Date().toISOString() } });
     } catch (error) {
       lastError = `Could not save progress: ${error.message}`;
     }
@@ -337,6 +341,7 @@
         if (node.children.length > 2 || !visible(node)) continue;
         const label = clean(node.getAttribute("aria-label") || node.textContent);
         if (!label || label.length > 40 || !MORE_RE.test(label)) continue;
+        if (!includeReplies && /repl/i.test(label)) continue; // user opted out of replies: never open reply threads
         const near = node.closest("button, [role='button'], [tabindex='0']");
         const target = near && clean(near.textContent).length <= 60 ? near : node;
         if (target.disabled || target.getAttribute("aria-disabled") === "true") continue;
@@ -408,7 +413,7 @@
     const idle = Math.round((Date.now() - lastGrowthAt) / 1000);
     if (rows.size === 0 && idle >= 10) {
       if (diag.links === 0) return "No comments found yet. Make sure the comments are visible (on a Reel, open the comments panel).";
-      return `Found ${diag.links} comment links but saved none (no row: ${diag.noRow}, empty text: ${diag.emptyText}, errors: ${diag.errors}). Click "Copy diagnostics" and send it to the developer.`;
+      return `Found ${diag.links} comment links but saved none (no row: ${diag.noRow}, empty text: ${diag.emptyText}, errors: ${diag.errors}). Instagram's layout may have changed - send this message to the developer.`;
     }
     return idle >= 15 ? `No new comments for ${idle}s - you have probably reached the end. Click Stop, then Export CSV.` : "";
   }
@@ -418,7 +423,7 @@
     return {
       count: rows.size, running, status, postId: post ? post.id : "", postUrl: post ? post.url : "",
       onPost: Boolean(current), currentPostId: current ? current.id : "", error: lastError, hint: hint(),
-      jobKey: tabId && post ? jobKey() : ""
+      jobKey: tabId && post ? jobKey() : "", includeReplies
     };
   }
 
@@ -444,17 +449,109 @@
     return saved;
   }
 
-  async function doExport(translate) {
-    if (!rows.size) throw new Error("No comments collected yet.");
-    const response = await chrome.runtime.sendMessage({ type: "EXPORT_COMMENTS", postId: post.id, postUrl: post.url, rows: [...rows.values()], translate: translate !== false });
+  async function doExport(translate, withReplies) {
+    const list = [...rows.values()].filter((r) => withReplies || !r.is_reply);
+    if (!list.length) throw new Error(rows.size ? "Nothing to export: only replies were collected and replies are switched off." : "No comments collected yet.");
+    const response = await chrome.runtime.sendMessage({ type: "EXPORT_COMMENTS", postId: post.id, postUrl: post.url, rows: list, translate: translate !== false });
     if (!response || !response.ok) throw new Error((response && response.error) || "The export could not be started.");
     status = "Exporting";
     await saveState();
   }
 
+  // ---------- floating panel (draggable, remembers its position) ----------
+  const PANEL_KEY = "ui:panel";
+  let panel = null;
+  let panelPrefs = { open: false, left: null, top: null, min: false };
+
+  const savePanelPrefs = () => { try { chrome.storage.local.set({ [PANEL_KEY]: panelPrefs }); } catch { /* ignore */ } };
+  const extVersion = () => { try { return chrome.runtime.getManifest().version; } catch { return ""; } };
+
+  function placePanel(host, left, top) {
+    const width = host.offsetWidth || 340;
+    const l = Math.min(Math.max(0, left), Math.max(0, window.innerWidth - Math.min(width, 120)));
+    const t = Math.min(Math.max(0, top), Math.max(0, window.innerHeight - 40));
+    host.style.left = l + "px";
+    host.style.top = t + "px";
+    panelPrefs.left = l;
+    panelPrefs.top = t;
+  }
+
+  function showPanel() {
+    if (panel) return;
+    if (!self.IGUI) throw new Error("The floating panel is not loaded. Reload the Instagram tab.");
+    const host = document.createElement("div");
+    host.id = "igc-float-host";
+    host.style.cssText = "all:initial;position:fixed;z-index:2147483647;left:0;top:0;";
+    const shadow = host.attachShadow({ mode: "open" });
+    shadow.innerHTML = `<style>
+      .frame { width: 340px; border-radius: 12px; overflow: hidden; background: #fff; box-shadow: 0 8px 28px rgba(0,0,0,.30), 0 0 0 1px rgba(0,0,0,.08); font-family: system-ui, sans-serif; }
+      .bar { display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 12px; background: #f1f3f4; cursor: grab; user-select: none; touch-action: none; font-size: 12px; font-weight: 600; color: #3c4043; }
+      .bar.drag { cursor: grabbing; }
+      .v { color: #9aa0a6; font-weight: 400; font-size: 11px; }
+      .sp { flex: 1; }
+      .bar button { border: 0; background: transparent; color: #5f6368; font-size: 16px; line-height: 1; padding: 3px 8px; border-radius: 6px; cursor: pointer; }
+      .bar button:hover { background: #e2e5e7; }
+      .body[hidden] { display: none; }
+    </style>
+    <div class="frame"><div class="bar"><span>Comment Collector</span><span class="v"></span><span class="sp"></span><button class="min" title="Minimize">&#8211;</button><button class="x" title="Close">&#215;</button></div><div class="body"></div></div>`;
+    document.documentElement.appendChild(host);
+    shadow.querySelector(".v").textContent = extVersion() ? "v" + extVersion() : "";
+    const bar = shadow.querySelector(".bar");
+    const body = shadow.querySelector(".body");
+    body.hidden = Boolean(panelPrefs.min);
+
+    const floatApi = {
+      mode: "float",
+      version: "",
+      send: (type, extra) => handle({ type, ...extra }),
+      getJob: async (key) => (await chrome.storage.local.get(key))[key] || null,
+      getSettings: async () => (await chrome.storage.local.get("settings")).settings || {},
+      setSettings: (settings) => chrome.storage.local.set({ settings }),
+      popOut: async () => {}
+    };
+    const ui = self.IGUI.mount(body, floatApi);
+
+    placePanel(host, panelPrefs.left !== null ? panelPrefs.left : window.innerWidth - 360, panelPrefs.top !== null ? panelPrefs.top : 90);
+
+    let drag = null;
+    bar.addEventListener("pointerdown", (event) => {
+      if (event.target.closest("button")) return;
+      const rect = host.getBoundingClientRect();
+      drag = { dx: event.clientX - rect.left, dy: event.clientY - rect.top };
+      bar.classList.add("drag");
+      bar.setPointerCapture(event.pointerId);
+    });
+    bar.addEventListener("pointermove", (event) => { if (drag) placePanel(host, event.clientX - drag.dx, event.clientY - drag.dy); });
+    const endDrag = () => { if (!drag) return; drag = null; bar.classList.remove("drag"); savePanelPrefs(); };
+    bar.addEventListener("pointerup", endDrag);
+    bar.addEventListener("pointercancel", endDrag);
+    shadow.querySelector(".min").addEventListener("click", () => { body.hidden = !body.hidden; panelPrefs.min = body.hidden; savePanelPrefs(); });
+    shadow.querySelector(".x").addEventListener("click", () => hidePanel());
+    const onResize = () => placePanel(host, panelPrefs.left, panelPrefs.top);
+    window.addEventListener("resize", onResize);
+
+    panel = { host, ui, onResize };
+    panelPrefs.open = true;
+    savePanelPrefs();
+  }
+
+  function hidePanel() {
+    if (!panel) return;
+    panel.ui.destroy();
+    window.removeEventListener("resize", panel.onResize);
+    panel.host.remove();
+    panel = null;
+    panelPrefs.open = false;
+    savePanelPrefs();
+  }
+
   async function handle(message) {
     if (message.type === "STATUS") return state();
     if (message.type === "DIAG") return diagnostics();
+    if (message.type === "FLOAT") {
+      if (message.show === false) hidePanel(); else if (message.show === true) showPanel(); else if (panel) hidePanel(); else showPanel();
+      return state();
+    }
     await ensureTab();
 
     if (message.type === "START") {
@@ -462,6 +559,7 @@
       const current = getPost();
       if (!current) throw new Error("Open an Instagram post (/p/...) or reel (/reel/...) first.");
       if (!post || post.id !== current.id) { post = current; await loadSaved(); }
+      includeReplies = message.includeReplies !== false;
       beginCollection("Collecting");
       await saveState();
       return state();
@@ -476,7 +574,7 @@
     }
     if (message.type === "EXPORT") {
       if (running) throw new Error("Stop the collection first.");
-      await doExport(message.translate);
+      await doExport(message.translate, message.includeReplies !== false);
       return state();
     }
     if (message.type === "RESET") {
@@ -504,8 +602,17 @@
       await ensureTab();
       post = current;
       const saved = await loadSaved();
-      if (saved && saved.running) beginCollection("Collecting (resumed)");
+      if (saved && saved.running) { includeReplies = saved.includeReplies !== false; beginCollection("Collecting (resumed)"); }
       else if (saved) status = saved.status === "Exporting" ? "Stopped" : saved.status || "Stopped";
     } catch { /* the popup will initialise on demand */ }
+  })();
+
+  // Re-open the floating panel if it was left open on a previous page.
+  (async () => {
+    try {
+      const saved = (await chrome.storage.local.get(PANEL_KEY))[PANEL_KEY];
+      if (saved) panelPrefs = { ...panelPrefs, ...saved };
+      if (panelPrefs.open && self.IGUI) showPanel();
+    } catch { /* ignore */ }
   })();
 })();
