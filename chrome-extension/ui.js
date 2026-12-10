@@ -4,7 +4,9 @@
   "use strict";
 
   const CSS = `
-    .igc { box-sizing: border-box; width: 340px; padding: 16px 18px 14px; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: #202124; background: #fff; text-align: left; }
+    .igc { box-sizing: border-box; padding: 16px 18px 14px; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: #202124; background: #fff; text-align: left; }
+    .igc.popup { width: 340px; }
+    .igc.float { width: 100%; }
     .igc *, .igc *::before, .igc *::after { box-sizing: border-box; }
     .igc [hidden] { display: none !important; }
     .igc.float .only-popup { display: none !important; }

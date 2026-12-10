@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Instagram Comment Collector",
-  "version": "3.3.0",
+  "version": "3.4.0",
   "description": "Collect comments from the Instagram post or reel open in the active tab, translate them to English, and export an NLP-ready CSV.",
   "permissions": ["activeTab", "scripting", "storage", "unlimitedStorage", "downloads", "offscreen"],
   "host_permissions": [
