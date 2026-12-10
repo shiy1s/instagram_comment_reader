@@ -18,10 +18,8 @@
   let running = false;
   let status = "Idle";
   let lastError = "";
-  let observer = null;
   let timer = null;
   let saveTimer = null;
-  let collectTimer = null;
   let liveRowEls = [];
   let lastCount = 0;
   let stallTicks = 0;
@@ -375,21 +373,9 @@
     timer = setTimeout(tick, (stallTicks >= 4 ? 1200 : 700) + Math.floor(Math.random() * 650));
   }
 
-  function startObserver() {
-    observer && observer.disconnect();
-    observer = new MutationObserver(() => {
-      if (!running || collectTimer) return;
-      collectTimer = setTimeout(() => { collectTimer = null; collect(); }, 300);
-    });
-    observer.observe(document.documentElement, { subtree: true, childList: true });
-  }
-
   function stopCollection(text) {
     running = false;
-    observer && observer.disconnect();
-    observer = null;
     clearTimeout(timer); timer = null;
-    clearTimeout(collectTimer); collectTimer = null;
     clearTimeout(saveTimer); saveTimer = null;
     status = text;
   }
@@ -402,8 +388,8 @@
     stallTicks = 0;
     containerSkip = 0;
     lastGrowthAt = Date.now();
-    startObserver();
-    collect();
+    // The scroll loop is the single collection scheduler. Avoid a page-wide MutationObserver
+    // triggering extra full-DOM scans while Instagram continuously updates its interface.
     tick();
   }
 
