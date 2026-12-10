@@ -461,7 +461,10 @@
   // ---------- floating panel (draggable, remembers its position) ----------
   const PANEL_KEY = "ui:panel";
   let panel = null;
-  let panelPrefs = { open: false, left: null, top: null, min: false };
+  let panelPrefs = { open: false, left: null, top: null, min: false, w: null, h: null };
+  const PANEL_MIN_W = 280;
+  const PANEL_MAX_W = 760;
+  const PANEL_MIN_H = 180;
 
   const savePanelPrefs = () => { try { chrome.storage.local.set({ [PANEL_KEY]: panelPrefs }); } catch { /* ignore */ } };
   const extVersion = () => { try { return chrome.runtime.getManifest().version; } catch { return ""; } };
@@ -484,21 +487,36 @@
     host.style.cssText = "all:initial;position:fixed;z-index:2147483647;left:0;top:0;";
     const shadow = host.attachShadow({ mode: "open" });
     shadow.innerHTML = `<style>
-      .frame { width: 340px; border-radius: 12px; overflow: hidden; background: #fff; box-shadow: 0 8px 28px rgba(0,0,0,.30), 0 0 0 1px rgba(0,0,0,.08); font-family: system-ui, sans-serif; }
+      .frame { position: relative; display: flex; flex-direction: column; width: var(--w, 340px); height: var(--h, auto); max-height: calc(100vh - 8px); border-radius: 12px; overflow: hidden; background: #fff; box-shadow: 0 8px 28px rgba(0,0,0,.30), 0 0 0 1px rgba(0,0,0,.08); font-family: system-ui, sans-serif; }
+      .frame.min { height: auto; }
       .bar { display: flex; align-items: center; gap: 6px; padding: 6px 6px 6px 12px; background: #f1f3f4; cursor: grab; user-select: none; touch-action: none; font-size: 12px; font-weight: 600; color: #3c4043; }
       .bar.drag { cursor: grabbing; }
       .v { color: #9aa0a6; font-weight: 400; font-size: 11px; }
       .sp { flex: 1; }
       .bar button { border: 0; background: transparent; color: #5f6368; font-size: 16px; line-height: 1; padding: 3px 8px; border-radius: 6px; cursor: pointer; }
       .bar button:hover { background: #e2e5e7; }
+      .body { flex: 1 1 auto; min-height: 0; overflow: auto; }
       .body[hidden] { display: none; }
+      .rh { position: absolute; z-index: 2; touch-action: none; }
+      .rh-r { top: 34px; right: 0; width: 5px; bottom: 18px; cursor: ew-resize; }
+      .rh-b { left: 0; bottom: 0; height: 5px; right: 18px; cursor: ns-resize; }
+      .rh-c { right: 0; bottom: 0; width: 18px; height: 18px; cursor: nwse-resize; background: linear-gradient(135deg, transparent 0 55%, #b0b5ba 55% 62%, transparent 62% 72%, #b0b5ba 72% 79%, transparent 79%); }
+      .frame.min .rh { display: none; }
     </style>
-    <div class="frame"><div class="bar"><span>Comment Collector</span><span class="v"></span><span class="sp"></span><button class="min" title="Minimize">&#8211;</button><button class="x" title="Close">&#215;</button></div><div class="body"></div></div>`;
+    <div class="frame"><div class="bar"><span>Comment Collector</span><span class="v"></span><span class="sp"></span><button class="min" title="Minimize">&#8211;</button><button class="x" title="Close">&#215;</button></div><div class="body"></div><div class="rh rh-r"></div><div class="rh rh-b"></div><div class="rh rh-c" title="Drag to resize (double-click to reset)"></div></div>`;
     document.documentElement.appendChild(host);
     shadow.querySelector(".v").textContent = extVersion() ? "v" + extVersion() : "";
     const bar = shadow.querySelector(".bar");
     const body = shadow.querySelector(".body");
     body.hidden = Boolean(panelPrefs.min);
+    const frame = shadow.querySelector(".frame");
+    frame.classList.toggle("min", body.hidden);
+    const clampW = (v) => Math.round(Math.max(PANEL_MIN_W, Math.min(PANEL_MAX_W, window.innerWidth - (panelPrefs.left || 0) - 4, v)));
+    const clampH = (v) => Math.round(Math.max(PANEL_MIN_H, Math.min(window.innerHeight - (panelPrefs.top || 0) - 4, v)));
+    const applySize = () => {
+      if (panelPrefs.w) frame.style.setProperty("--w", panelPrefs.w + "px"); else frame.style.removeProperty("--w");
+      if (panelPrefs.h) frame.style.setProperty("--h", panelPrefs.h + "px"); else frame.style.removeProperty("--h");
+    };
 
     const floatApi = {
       mode: "float",
@@ -511,7 +529,34 @@
     };
     const ui = self.IGUI.mount(body, floatApi);
 
-    placePanel(host, panelPrefs.left !== null ? panelPrefs.left : window.innerWidth - 360, panelPrefs.top !== null ? panelPrefs.top : 90);
+    placePanel(host, panelPrefs.left !== null ? panelPrefs.left : window.innerWidth - (panelPrefs.w || 340) - 20, panelPrefs.top !== null ? panelPrefs.top : 90);
+    if (panelPrefs.w) panelPrefs.w = clampW(panelPrefs.w);
+    if (panelPrefs.h) panelPrefs.h = clampH(panelPrefs.h);
+    applySize();
+
+    // Resize handles: right edge, bottom edge and bottom-right corner (double-click the corner to reset the size).
+    for (const [cls, mode] of [["rh-r", "r"], ["rh-b", "b"], ["rh-c", "c"]]) {
+      const handleEl = shadow.querySelector("." + cls);
+      let start = null;
+      handleEl.addEventListener("pointerdown", (event) => {
+        if (body.hidden) return;
+        const rect = frame.getBoundingClientRect();
+        start = { x: event.clientX, y: event.clientY, w: rect.width, h: rect.height };
+        handleEl.setPointerCapture(event.pointerId);
+        event.preventDefault();
+        event.stopPropagation();
+      });
+      handleEl.addEventListener("pointermove", (event) => {
+        if (!start) return;
+        if (mode !== "b") panelPrefs.w = clampW(start.w + event.clientX - start.x);
+        if (mode !== "r") panelPrefs.h = clampH(start.h + event.clientY - start.y);
+        applySize();
+      });
+      const endResize = () => { if (!start) return; start = null; savePanelPrefs(); };
+      handleEl.addEventListener("pointerup", endResize);
+      handleEl.addEventListener("pointercancel", endResize);
+      if (mode === "c") handleEl.addEventListener("dblclick", () => { panelPrefs.w = null; panelPrefs.h = null; applySize(); savePanelPrefs(); });
+    }
 
     let drag = null;
     bar.addEventListener("pointerdown", (event) => {
@@ -525,9 +570,14 @@
     const endDrag = () => { if (!drag) return; drag = null; bar.classList.remove("drag"); savePanelPrefs(); };
     bar.addEventListener("pointerup", endDrag);
     bar.addEventListener("pointercancel", endDrag);
-    shadow.querySelector(".min").addEventListener("click", () => { body.hidden = !body.hidden; panelPrefs.min = body.hidden; savePanelPrefs(); });
+    shadow.querySelector(".min").addEventListener("click", () => { body.hidden = !body.hidden; frame.classList.toggle("min", body.hidden); panelPrefs.min = body.hidden; savePanelPrefs(); });
     shadow.querySelector(".x").addEventListener("click", () => hidePanel());
-    const onResize = () => placePanel(host, panelPrefs.left, panelPrefs.top);
+    const onResize = () => {
+      placePanel(host, panelPrefs.left, panelPrefs.top);
+      if (panelPrefs.w) panelPrefs.w = clampW(panelPrefs.w);
+      if (panelPrefs.h) panelPrefs.h = clampH(panelPrefs.h);
+      applySize();
+    };
     window.addEventListener("resize", onResize);
 
     panel = { host, ui, onResize };
