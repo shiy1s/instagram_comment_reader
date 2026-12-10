@@ -489,7 +489,7 @@
       .rh-c { right: 0; bottom: 0; width: 18px; height: 18px; cursor: nwse-resize; background: linear-gradient(135deg, transparent 0 55%, #b0b5ba 55% 62%, transparent 62% 72%, #b0b5ba 72% 79%, transparent 79%); }
       .frame.min .rh { display: none; }
     </style>
-    <div class="frame"><div class="bar"><span>Comment Collector</span><span class="v"></span><span class="sp"></span><button class="min" title="Minimize">&#8211;</button><button class="x" title="Close">&#215;</button></div><div class="body"></div><div class="rh rh-r"></div><div class="rh rh-b"></div><div class="rh rh-c" title="Drag to resize (double-click to reset)"></div></div>`;
+    <div class="frame"><div class="bar"><span>Comment Collector</span><span class="v"></span><span class="sp"></span><button class="min-btn" type="button" title="Minimize" aria-label="Minimize panel">&#8211;</button><button class="x" title="Close">&#215;</button></div><div class="body"></div><div class="rh rh-r"></div><div class="rh rh-b"></div><div class="rh rh-c" title="Drag to resize (double-click to reset)"></div></div>`;
     document.documentElement.appendChild(host);
     shadow.querySelector(".v").textContent = extVersion() ? "v" + extVersion() : "";
     const bar = shadow.querySelector(".bar");
@@ -556,7 +556,7 @@
     const endDrag = () => { if (!drag) return; drag = null; bar.classList.remove("drag"); savePanelPrefs(); };
     bar.addEventListener("pointerup", endDrag);
     bar.addEventListener("pointercancel", endDrag);
-    shadow.querySelector(".min").addEventListener("click", () => { body.hidden = !body.hidden; frame.classList.toggle("min", body.hidden); panelPrefs.min = body.hidden; savePanelPrefs(); });
+    shadow.querySelector(".min-btn").addEventListener("click", (event) => { event.stopPropagation(); body.hidden = !body.hidden; frame.classList.toggle("min", body.hidden); panelPrefs.min = body.hidden; savePanelPrefs(); });
     shadow.querySelector(".x").addEventListener("click", () => hidePanel());
     const onResize = () => {
       placePanel(host, panelPrefs.left, panelPrefs.top);
