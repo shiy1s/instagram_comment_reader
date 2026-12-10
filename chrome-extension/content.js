@@ -18,6 +18,9 @@
   let running = false;
   let status = "Idle";
   let lastError = "";
+  let observer = null;
+  let observedRoot = null;
+  let collectTimer = null;
   let timer = null;
   let saveTimer = null;
   let liveRowEls = [];
@@ -231,8 +234,9 @@
   function collect() {
     if (!running || !post) return;
     const seenRows = [];
+    const root = findPostContainer() || document.querySelector("main") || document.body;
     diag = { links: 0, noRow: 0, emptyText: 0, saved: 0, skipped: 0, errors: 0, firstError: "", noRowSample: null, emptySample: null };
-    for (const anchor of document.querySelectorAll('a[href*="/c/"]')) {
+    for (const anchor of root.querySelectorAll('a[href*="/c/"]')) {
       try {
         const parsed = parsePermalink(anchor);
         if (!parsed || !visible(anchor)) continue;
@@ -274,9 +278,8 @@
 
     // Fallback for layouts that render comment rows without permalinks. The caption (links to the post itself) is skipped.
     ownCtx = "";
-    const container = findPostContainer();
-    if (container) {
-      for (const item of container.querySelectorAll("li")) {
+    if (root) {
+      for (const item of root.querySelectorAll("li")) {
         if (!visible(item) || item.querySelector('a[href*="/c/"]') || !item.querySelector("time")) continue;
         if ([...item.querySelectorAll("a[href]")].some((a) => { try { const p = new URL(a.href, location.origin).pathname; return p.includes(`/${post.id}/`); } catch { return false; } })) continue;
         if (!includeReplies && isNestedReply(item)) continue;
@@ -370,12 +373,37 @@
     if (stallTicks >= 3 && liveRowEls.length) liveRowEls[liveRowEls.length - 1].scrollIntoView({ block: "end" });
     if (stallTicks >= 5 && stallTicks % 4 === 1) containerSkip += 1; // try another scroll container
     if (stallTicks >= 8) window.scrollBy(0, step);
+    // Rebind if Instagram replaces the active post/comments subtree.
+    ensureObserver();
     timer = setTimeout(tick, (stallTicks >= 4 ? 1200 : 700) + Math.floor(Math.random() * 650));
+  }
+
+  // Observe only the active post area, not the whole Instagram document. Debounce React mutation
+  // bursts so a batch of DOM updates triggers one extra collection pass rather than many scans.
+  function ensureObserver() {
+    if (!running) return;
+    const root = findPostContainer() || document.querySelector("main") || document.body;
+    if (!root || root === observedRoot) return;
+    if (observer) observer.disconnect();
+    observedRoot = root;
+    observer = new MutationObserver(() => {
+      if (!running) return;
+      clearTimeout(collectTimer);
+      collectTimer = setTimeout(() => {
+        collectTimer = null;
+        collect();
+      }, 220);
+    });
+    observer.observe(root, { subtree: true, childList: true });
   }
 
   function stopCollection(text) {
     running = false;
+    if (observer) observer.disconnect();
+    observer = null;
+    observedRoot = null;
     clearTimeout(timer); timer = null;
+    clearTimeout(collectTimer); collectTimer = null;
     clearTimeout(saveTimer); saveTimer = null;
     status = text;
   }
@@ -388,8 +416,7 @@
     stallTicks = 0;
     containerSkip = 0;
     lastGrowthAt = Date.now();
-    // The scroll loop is the single collection scheduler. Avoid a page-wide MutationObserver
-    // triggering extra full-DOM scans while Instagram continuously updates its interface.
+    ensureObserver();
     tick();
   }
 
